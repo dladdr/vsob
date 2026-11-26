@@ -6,3 +6,7 @@ node_modules/**
 **/*.map
 .github/**
 tests/**
+playwright.config.cjs
+playwright-report/**
+test-results/**
+.vscode-test/**

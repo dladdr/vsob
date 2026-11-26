@@ -3,3 +3,6 @@ out/
 *.vsix
 .DS_Store
 *.html
+.vscode-test/
+playwright-report/
+test-results/

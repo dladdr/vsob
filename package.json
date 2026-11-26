@@ -65,11 +65,16 @@
     "watch": "tsc -w",
     "lint": "tsc --noEmit",
     "test": "npm run build && node --test tests/*.test.cjs",
+    "test:ui": "npm run build && playwright test",
+    "test:extension": "npm run build && node tests/extension/run.cjs",
+    "test:all": "npm test && npm run test:ui && npm run test:extension",
     "package": "vsce package"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@types/node": "^20.11.0",
     "@types/vscode": "^1.85.0",
+    "@vscode/test-electron": "^3.1.0",
     "typescript": "^5.3.0"
   }
 }

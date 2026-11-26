@@ -1,0 +1,62 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const vscode = require('vscode');
+
+async function eventually(check) {
+  const deadline = Date.now() + 10_000;
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for the custom canvas editor');
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
+exports.run = async function() {
+  const extension = vscode.extensions.getExtension('vsob.obsidian-canvas-viewer');
+  assert.ok(extension, 'extension is installed in the isolated VS Code instance');
+  await extension.activate();
+  assert.ok((await vscode.commands.getCommands()).includes('obsidianCanvas.toggleSnapping'));
+  console.log('PASS: extension activates and registers its toggle command');
+
+  // WorkspaceConfiguration objects are snapshots; fetch a fresh one after changes.
+  const config = () => vscode.workspace.getConfiguration('obsidianCanvas');
+  assert.equal(config().get('snapping'), true);
+  await vscode.commands.executeCommand('obsidianCanvas.toggleSnapping');
+  await eventually(() => config().get('snapping') === false);
+  assert.equal(config().inspect('snapping').globalValue, false);
+  await vscode.commands.executeCommand('obsidianCanvas.toggleSnapping');
+  await eventually(() => config().get('snapping') === true);
+  console.log('PASS: toggle command changes and persists the actual VS Code setting');
+
+  await config().update('snapping', true, vscode.ConfigurationTarget.Workspace);
+  await vscode.commands.executeCommand('obsidianCanvas.toggleSnapping');
+  await eventually(() => config().get('snapping') === false);
+  assert.equal(config().inspect('snapping').workspaceValue, false);
+  await config().update('snapping', undefined, vscode.ConfigurationTarget.Workspace);
+  console.log('PASS: a workspace override does not prevent toggling');
+
+  const filename = path.join(process.env.VSOB_TEST_WORKSPACE, 'blank.canvas');
+  await fs.writeFile(filename, '');
+  const uri = vscode.Uri.file(filename);
+  await vscode.commands.executeCommand('vscode.openWith', uri, 'obsidian.canvas', { preview: false });
+  await eventually(() => vscode.window.tabGroups.all.some(group => group.tabs.some(tab =>
+    tab.input instanceof vscode.TabInputCustom && tab.input.uri.toString() === uri.toString() && tab.input.viewType === 'obsidian.canvas',
+  )));
+  console.log('PASS: an empty .canvas opens using the registered custom editor');
+
+  const document = await vscode.workspace.openTextDocument(uri);
+  const data = { nodes: [{ id: 'saved', type: 'text', text: 'Saved through VS Code', x: 10, y: 20, width: 100, height: 100 }], edges: [] };
+  const edit = new vscode.WorkspaceEdit();
+  edit.insert(uri, new vscode.Position(0, 0), JSON.stringify(data));
+  assert.equal(await vscode.workspace.applyEdit(edit), true);
+  assert.equal(document.isDirty, true);
+  assert.equal(await document.save(), true);
+  assert.deepEqual(JSON.parse(await fs.readFile(filename, 'utf8')), data);
+  await vscode.commands.executeCommand('undo');
+  assert.equal(document.getText(), '');
+  await vscode.commands.executeCommand('redo');
+  assert.deepEqual(JSON.parse(document.getText()), data);
+  await document.save();
+  console.log('PASS: custom editor document edits, saves, undo and redo use the real workspace');
+  await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+};

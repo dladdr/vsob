@@ -89,6 +89,7 @@ body.is-panning:active { cursor: grabbing; }
 /* ---------- Nodes ---------- */
 
 .node {
+  box-sizing: border-box;
   position: absolute;
   background: var(--node-bg);
   border: 1px solid var(--node-border);

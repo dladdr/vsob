@@ -20,7 +20,15 @@ jobs:
       - run: npm ci
       - name: Check release version
         run: node -e 'if (process.env.GITHUB_REF_NAME !== "v" + require("./package.json").version) process.exit(1)'
-      - run: npm test
+      - run: npx playwright install --with-deps chromium
+      - run: xvfb-run -a npm run test:all
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: release-ui-test-results
+          path: |
+            playwright-report/
+            test-results/
       - name: Package extension
         run: npx --yes @vscode/vsce package --no-dependencies --allow-missing-repository --skip-license
       - name: Publish GitHub release
