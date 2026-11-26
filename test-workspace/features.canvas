@@ -1,0 +1,211 @@
+{
+  "nodes": [
+    {
+      "id": "group-1",
+      "type": "group",
+      "x": -40,
+      "y": -60,
+      "width": 700,
+      "height": 350,
+      "label": "Feature Showcase",
+      "color": "5"
+    },
+    {
+      "id": "md-node",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 300,
+      "height": 240,
+      "text": "## Markdown Features\n\n- [x] Checklists work\n- [ ] Unchecked item\n- Regular list item\n\n> This is a blockquote\n\n| Col A | Col B |\n|-------|-------|\n| 1     | Two   |\n| 3     | Four  |"
+    },
+    {
+      "id": "code-node",
+      "type": "text",
+      "x": 360,
+      "y": 0,
+      "width": 280,
+      "height": 220,
+      "text": "### Code Example\n\n```js\nfunction greet(name) {\n  // Say hello\n  const msg = `Hello, ${name}!`;\n  return msg;\n}\n```"
+    },
+    {
+      "id": "callout-node",
+      "type": "text",
+      "x": 0,
+      "y": 320,
+      "width": 300,
+      "height": 160,
+      "text": "> [!tip] Pro Tip\n> Use **Ctrl+Click** to open\n> files and links from the canvas.",
+      "color": "4"
+    },
+    {
+      "id": "link-node",
+      "type": "link",
+      "x": 360,
+      "y": 320,
+      "width": 280,
+      "height": 100,
+      "url": "https://obsidian.md"
+    },
+    {
+      "id": "file-node",
+      "type": "file",
+      "x": 0,
+      "y": 540,
+      "width": 300,
+      "height": 200,
+      "file": "sample.md"
+    },
+    {
+      "id": "nested-canvas",
+      "type": "file",
+      "x": 360,
+      "y": 540,
+      "width": 280,
+      "height": 200,
+      "file": "basic.canvas"
+    },
+    {
+      "id": "colors-1",
+      "type": "text",
+      "x": 720,
+      "y": 0,
+      "width": 140,
+      "height": 50,
+      "text": "Red",
+      "color": "1"
+    },
+    {
+      "id": "colors-2",
+      "type": "text",
+      "x": 720,
+      "y": 70,
+      "width": 140,
+      "height": 50,
+      "text": "Orange",
+      "color": "2"
+    },
+    {
+      "id": "colors-3",
+      "type": "text",
+      "x": 720,
+      "y": 140,
+      "width": 140,
+      "height": 50,
+      "text": "Yellow",
+      "color": "3"
+    },
+    {
+      "id": "colors-4",
+      "type": "text",
+      "x": 720,
+      "y": 210,
+      "width": 140,
+      "height": 50,
+      "text": "Green",
+      "color": "4"
+    },
+    {
+      "id": "colors-5",
+      "type": "text",
+      "x": 720,
+      "y": 280,
+      "width": 140,
+      "height": 50,
+      "text": "Cyan",
+      "color": "5"
+    },
+    {
+      "id": "colors-6",
+      "type": "text",
+      "x": 720,
+      "y": 350,
+      "width": 140,
+      "height": 50,
+      "text": "Purple",
+      "color": "6"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "fromNode": "md-node",
+      "toNode": "code-node",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "syntax"
+    },
+    {
+      "id": "e2",
+      "fromNode": "callout-node",
+      "toNode": "link-node",
+      "fromSide": "right",
+      "toSide": "left",
+      "color": "4"
+    },
+    {
+      "id": "e3",
+      "fromNode": "md-node",
+      "toNode": "callout-node",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "e4",
+      "fromNode": "code-node",
+      "toNode": "link-node",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "color": "2"
+    },
+    {
+      "id": "e5",
+      "fromNode": "file-node",
+      "toNode": "nested-canvas",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "nested",
+      "color": "5"
+    },
+    {
+      "id": "e6",
+      "fromNode": "colors-1",
+      "toNode": "colors-2",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toEnd": "none"
+    },
+    {
+      "id": "e7",
+      "fromNode": "colors-2",
+      "toNode": "colors-3",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toEnd": "none"
+    },
+    {
+      "id": "e8",
+      "fromNode": "colors-3",
+      "toNode": "colors-4",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toEnd": "none"
+    },
+    {
+      "id": "e9",
+      "fromNode": "colors-4",
+      "toNode": "colors-5",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toEnd": "none"
+    },
+    {
+      "id": "e10",
+      "fromNode": "colors-5",
+      "toNode": "colors-6",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "toEnd": "none"
+    }
+  ]
+}

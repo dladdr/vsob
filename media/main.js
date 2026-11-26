@@ -1,0 +1,2288 @@
+// @ts-check
+/// <reference lib="dom" />
+
+/**
+ * Obsidian Canvas Viewer & Editor – Webview renderer
+ *
+ * Handles DOM rendering, pan/zoom, and editing interactions for canvas
+ * nodes, edges, and groups inside a VS Code webview.
+ */
+
+(function () {
+  'use strict';
+
+  // -----------------------------------------------------------------------
+  // DOM references
+  // -----------------------------------------------------------------------
+
+  const statusEl   = /** @type {HTMLElement} */ (document.getElementById('status'));
+  const nodesEl    = /** @type {HTMLElement} */ (document.getElementById('nodes'));
+  const groupsEl   = /** @type {HTMLElement} */ (document.getElementById('groups'));
+  const edgesEl    = /** @type {SVGSVGElement} */ (document.getElementById('edges'));
+  const viewportEl = /** @type {HTMLElement} */ (document.getElementById('viewport'));
+  const stageEl    = /** @type {HTMLElement} */ (document.getElementById('stage'));
+
+  // @ts-ignore
+  const vscodeApi = acquireVsCodeApi();
+
+  // -----------------------------------------------------------------------
+  // Constants
+  // -----------------------------------------------------------------------
+
+  const PALETTE = {
+    '1': '#fb464c', '2': '#e9973f', '3': '#e0de71', '4': '#44cf6e',
+    '5': '#53dfdd', '6': '#a882ff', '7': '#027aff', '8': '#fa99cd',
+  };
+  const PALETTE_KEYS = ['0','1','2','3','4','5','6','7','8'];
+  const MIN_NODE_W = 80;
+  const MIN_NODE_H = 60;
+  const DRAG_THRESHOLD = 3;
+  const SAVE_DEBOUNCE_MS = 400;
+
+  // -----------------------------------------------------------------------
+  // Pan & zoom state
+  // -----------------------------------------------------------------------
+
+  var panX = 0, panY = 0, baseOffsetX = 0, baseOffsetY = 0, scale = 1;
+  var isPanning = false;
+  var panStart = { x: 0, y: 0, panX: 0, panY: 0 };
+
+  // -----------------------------------------------------------------------
+  // Editing state
+  // -----------------------------------------------------------------------
+
+  /** @type {{ nodes: any[], edges: any[] } | null} */
+  var canvasData = null;
+  var nodeElMap = new Map();   // id -> DOM element
+  var edgeElMap = new Map();   // id -> SVG <g>
+
+  var mode = 'idle'; // idle | panning | dragging | resizing | connecting | editing | selecting
+  var selectedNodeIds = new Set();
+  var selectedEdgeId = null;
+  var dragState = null;    // { startMX, startMY, nodeStarts: Map<id, {x,y}>, moved }
+  var resizeState = null;  // { nodeId, handle, startMX, startMY, oX, oY, oW, oH }
+  var connectState = null; // { fromNodeId, fromSide, tempPath }
+  var selectBoxState = null; // { startMX, startMY, startCX, startCY, el }
+
+  var toolbarEl = null;
+  var colorPickerEl = null;
+  var resizeHandlesEl = null;
+  var connectionPortsEl = null;
+  var selectionBoundsEl = null;
+  var multiToolbarEl = null;
+  var multiColorPickerEl = null;
+  var edgeToolbarEl = null;
+  var edgeColorPickerEl = null;
+  var saveTimeout = null;
+  var svgDefs = null;
+  var markerCache = new Map();
+
+  // -----------------------------------------------------------------------
+  // Coordinate helpers
+  // -----------------------------------------------------------------------
+
+  function clientToCanvas(cx, cy) {
+    var rect = viewportEl.getBoundingClientRect();
+    return {
+      x: (cx - rect.left - panX - baseOffsetX) / scale,
+      y: (cy - rect.top  - panY - baseOffsetY) / scale,
+    };
+  }
+
+  function generateId() {
+    var arr = new Uint8Array(16);
+    crypto.getRandomValues(arr);
+    return Array.from(arr, function(b) { return b.toString(16).padStart(2, '0'); }).join('');
+  }
+
+  // -----------------------------------------------------------------------
+  // Save
+  // -----------------------------------------------------------------------
+
+  function scheduleSave() {
+    if (saveTimeout) clearTimeout(saveTimeout);
+    saveTimeout = setTimeout(function() {
+      if (!canvasData) return;
+      var clean = {
+        nodes: canvasData.nodes.map(stripEnrichment),
+        edges: canvasData.edges.map(stripEnrichment),
+      };
+      vscodeApi.postMessage({ type: 'updateCanvas', data: clean });
+    }, SAVE_DEBOUNCE_MS);
+  }
+
+  function stripEnrichment(obj) {
+    var out = {};
+    for (var k in obj) {
+      if (k[0] !== '_' && obj.hasOwnProperty(k)) out[k] = obj[k];
+    }
+    return out;
+  }
+
+  function findNode(id) {
+    if (!canvasData) return null;
+    return canvasData.nodes.find(function(n) { return n.id === id; }) || null;
+  }
+
+  // -----------------------------------------------------------------------
+  // Message handling
+  // -----------------------------------------------------------------------
+
+  window.addEventListener('message', function(event) {
+    var message = event.data;
+    if (!message) return;
+    // Paste response from extension host (for canvas mode cross-canvas paste)
+    if (message.type === 'clipboardContent') {
+      doPaste(message.text);
+      return;
+    }
+    if (message.type !== 'render') return;
+    if (mode === 'editing' || mode === 'dragging' || mode === 'resizing' || mode === 'connecting') return;
+    renderCanvas(message.model);
+  });
+
+  vscodeApi.postMessage({ type: 'ready' });
+
+  // -----------------------------------------------------------------------
+  // Pan & zoom
+  // -----------------------------------------------------------------------
+
+  viewportEl.addEventListener('mousedown', function(event) {
+    // Middle mouse button — pan
+    if (event.button === 1) {
+      event.preventDefault();
+      isPanning = true;
+      panStart = { x: event.clientX, y: event.clientY, panX: panX, panY: panY };
+      document.body.classList.add('is-panning');
+      return;
+    }
+    if (event.button !== 0) return;
+    var target = /** @type {HTMLElement} */ (event.target);
+
+    // If editing, clicking outside the textarea should finish editing
+    if (mode === 'editing') {
+      var ta = stageEl.querySelector('.node-text-editor');
+      if (ta && !ta.contains(target)) ta.blur();
+      return;
+    }
+
+    // Check if clicking on toolbar/color picker
+    if (target.closest('#node-toolbar') || target.closest('#color-picker') || target.closest('#multi-toolbar') || target.closest('#multi-color-picker') || target.closest('#edge-toolbar') || target.closest('#edge-color-picker')) return;
+
+    // Check for edge click (SVG hit-area)
+    var edgeHit = target.closest('.edge-hit');
+    if (edgeHit) {
+      var edgeGroup = edgeHit.closest('.edge-group[data-edge-id]');
+      if (edgeGroup) { selectEdge(edgeGroup.dataset.edgeId); event.preventDefault(); return; }
+    }
+
+    // Check for connection port
+    var portEl = target.closest('.connection-port');
+    if (portEl) { startConnect(event, portEl); return; }
+
+    // Check for resize handle
+    var handleEl = target.closest('.resize-handle');
+    if (handleEl) { startResize(event, handleEl); return; }
+
+    // Check for node (including groups)
+    var nodeEl = target.closest('.node[data-node-id]');
+    if (nodeEl) {
+      // For groups, only respond to clicks on border/label, not interior
+      if (nodeEl.classList.contains('node-group')) {
+        if (!isClickOnGroupBorderOrLabel(event, nodeEl)) {
+          // Click is inside group interior — treat as background
+          deselectAll();
+          startBoxSelect(event);
+          event.preventDefault();
+          return;
+        }
+      }
+      startDrag(event, nodeEl);
+      return;
+    }
+
+    // Background click — start box selection
+    deselectAll();
+    startBoxSelect(event);
+    event.preventDefault();
+  });
+
+  window.addEventListener('mousemove', function(event) {
+    if (isPanning) {
+      panX = panStart.panX + (event.clientX - panStart.x);
+      panY = panStart.panY + (event.clientY - panStart.y);
+      applyTransform();
+      return;
+    }
+    if (mode === 'selecting') { onBoxSelectMove(event); return; }
+    if (mode === 'dragging') { onDragMove(event); return; }
+    if (mode === 'resizing') { onResizeMove(event); return; }
+    if (mode === 'connecting') { onConnectMove(event); return; }
+  });
+
+  window.addEventListener('mouseup', function(event) {
+    if (isPanning) {
+      isPanning = false;
+      document.body.classList.remove('is-panning');
+      return;
+    }
+    if (mode === 'selecting') { onBoxSelectEnd(event); return; }
+    if (mode === 'dragging') { onDragEnd(event); return; }
+    if (mode === 'resizing') { onResizeEnd(event); return; }
+    if (mode === 'connecting') { onConnectEnd(event); return; }
+  });
+
+  viewportEl.addEventListener('wheel', function(event) {
+    event.preventDefault();
+    if (event.ctrlKey || event.metaKey) {
+      var zoomDelta = -event.deltaY * 0.01;
+      var nextScale = clamp(scale * (1 + zoomDelta), 0.25, 2.5);
+      if (nextScale === scale) return;
+      var rect = viewportEl.getBoundingClientRect();
+      var cx = event.clientX - rect.left, cy = event.clientY - rect.top;
+      var worldX = (cx - (panX + baseOffsetX)) / scale;
+      var worldY = (cy - (panY + baseOffsetY)) / scale;
+      scale = nextScale;
+      panX = cx - worldX * scale - baseOffsetX;
+      panY = cy - worldY * scale - baseOffsetY;
+    } else {
+      panX -= event.deltaX;
+      panY -= event.deltaY;
+    }
+    applyTransform();
+  }, { passive: false });
+
+  // Double-click to create node
+  viewportEl.addEventListener('dblclick', function(event) {
+    if (mode === 'editing') return;
+    var target = /** @type {HTMLElement} */ (event.target);
+    if (target.closest('.node[data-node-id]')) {
+      var nodeEl = target.closest('.node[data-node-id]');
+      // Skip group interior double-clicks
+      if (nodeEl.classList.contains('node-group') && !isClickOnGroupBorderOrLabel(event, nodeEl)) {
+        // Treat as background double-click
+        var pos2 = clientToCanvas(event.clientX, event.clientY);
+        createNode(pos2.x - 130, pos2.y - 30);
+        return;
+      }
+      var nid = nodeEl.dataset.nodeId;
+      var nd = findNode(nid);
+      if (selectedNodeIds.size <= 1) {
+        if (nd && nd.type === 'text') startTextEdit(nid);
+        else if (nd && nd.type === 'group') startGroupLabelEdit(nid);
+      }
+      return;
+    }
+    // Double-click on background → create node
+    var pos = clientToCanvas(event.clientX, event.clientY);
+    createNode(pos.x - 130, pos.y - 30);
+  });
+
+  // Right-click context menu on background
+  viewportEl.addEventListener('contextmenu', function(event) {
+    var target = /** @type {HTMLElement} */ (event.target);
+    if (target.closest('.node[data-node-id]') || target.closest('.edge-hit')) return;
+    event.preventDefault();
+    hideConnectContextMenu();
+    var pos = clientToCanvas(event.clientX, event.clientY);
+
+    var menu = document.createElement('div');
+    menu.id = 'connect-context-menu';
+    menu.innerHTML =
+      '<div class="context-menu-item" data-action="add-card">Add card</div>' +
+      '<div class="context-menu-item" data-action="add-group">Add group</div>';
+    menu.style.left = event.clientX + 'px';
+    menu.style.top = event.clientY + 'px';
+    document.body.appendChild(menu);
+
+    function cleanup() { menu.remove(); window.removeEventListener('mousedown', onOutside); }
+    function onOutside(e) { if (!menu.contains(e.target)) cleanup(); }
+    setTimeout(function() { window.addEventListener('mousedown', onOutside); }, 0);
+
+    menu.addEventListener('click', function(e) {
+      var item = /** @type {HTMLElement} */ (e.target).closest('[data-action]');
+      if (!item) return;
+      cleanup();
+      if (item.dataset.action === 'add-card') createNode(pos.x - 130, pos.y - 30);
+      else if (item.dataset.action === 'add-group') createGroup(pos.x - 200, pos.y - 150);
+    });
+  });
+
+  // Ctrl+click for opening files/links (existing behavior)
+  nodesEl.addEventListener('click', function(event) {
+    if (!event.ctrlKey) return;
+    var target = /** @type {HTMLElement} */ (event.target);
+    var anchor = target.closest('a[href]');
+    if (anchor) {
+      var href = anchor.getAttribute('href') || '';
+      if (/^https?:\/\//i.test(href)) { event.preventDefault(); vscodeApi.postMessage({ type: 'openExternal', href: href }); return; }
+    }
+    var canvasTarget = target.closest('.node-canvas-clickable');
+    if (canvasTarget) { vscodeApi.postMessage({ type: 'openCanvas', path: canvasTarget.dataset.canvasPath }); return; }
+    var mdTarget = target.closest('.node-md-clickable');
+    if (mdTarget) { vscodeApi.postMessage({ type: 'openFile', path: mdTarget.dataset.mdPath }); return; }
+    var linkTarget = target.closest('.node-link-clickable');
+    if (linkTarget) { vscodeApi.postMessage({ type: 'openExternal', href: linkTarget.dataset.url }); }
+  });
+
+  // -----------------------------------------------------------------------
+  // Node selection
+  // -----------------------------------------------------------------------
+
+  function selectNode(nodeId, additive) {
+    if (!additive) deselectAll();
+    selectedNodeIds.add(nodeId);
+    var el = nodeElMap.get(nodeId);
+    if (el) el.classList.add('node-selected');
+    updateSelectionUI();
+  }
+
+  function selectNodes(ids) {
+    deselectAll();
+    ids.forEach(function(id) {
+      selectedNodeIds.add(id);
+      var el = nodeElMap.get(id);
+      if (el) el.classList.add('node-selected');
+    });
+    updateSelectionUI();
+  }
+
+  function deselectAll() {
+    selectedNodeIds.forEach(function(id) {
+      var el = nodeElMap.get(id);
+      if (el) el.classList.remove('node-selected');
+    });
+    selectedNodeIds.clear();
+    deselectEdge();
+    hideToolbar();
+    hideResizeHandles();
+    hideConnectionPorts();
+    hideSelectionBounds();
+    hideMultiToolbar();
+  }
+
+  function updateSelectionUI() {
+    if (selectedNodeIds.size === 1) {
+      var singleId = selectedNodeIds.values().next().value;
+      showToolbar(singleId);
+      showResizeHandles(singleId);
+      showConnectionPorts(singleId);
+      hideSelectionBounds();
+    } else if (selectedNodeIds.size > 1) {
+      hideToolbar();
+      hideResizeHandles();
+      hideConnectionPorts();
+      showSelectionBounds();
+      showMultiToolbar();
+    }
+  }
+
+  function showSelectionBounds() {
+    if (!selectionBoundsEl) {
+      selectionBoundsEl = document.createElement('div');
+      selectionBoundsEl.id = 'selection-bounds';
+      stageEl.appendChild(selectionBoundsEl);
+    }
+    updateSelectionBounds();
+    selectionBoundsEl.style.display = 'block';
+  }
+
+  function hideSelectionBounds() {
+    if (selectionBoundsEl) { selectionBoundsEl.style.display = 'none'; }
+  }
+
+  function updateSelectionBounds() {
+    if (!selectionBoundsEl || selectedNodeIds.size < 2) return;
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    selectedNodeIds.forEach(function(id) {
+      var n = findNode(id);
+      if (!n) return;
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + n.width);
+      maxY = Math.max(maxY, n.y + n.height);
+    });
+    if (!Number.isFinite(minX)) return;
+    var pad = 8;
+    selectionBoundsEl.style.left = (minX - pad) + 'px';
+    selectionBoundsEl.style.top = (minY - pad) + 'px';
+    selectionBoundsEl.style.width = (maxX - minX + pad * 2) + 'px';
+    selectionBoundsEl.style.height = (maxY - minY + pad * 2) + 'px';
+  }
+
+  // -----------------------------------------------------------------------
+  // Multi-selection toolbar
+  // -----------------------------------------------------------------------
+
+  function createMultiToolbar() {
+    if (multiToolbarEl) return;
+    multiToolbarEl = document.createElement('div');
+    multiToolbarEl.id = 'multi-toolbar';
+    multiToolbarEl.style.display = 'none';
+    multiToolbarEl.innerHTML =
+      '<button class="toolbar-btn" data-action="delete" title="Delete all"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>' +
+      '<button class="toolbar-btn" data-action="color" title="Color all"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="7" r="1.5" fill="currentColor" stroke="none"/><circle cx="7" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="17" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="9" cy="16" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="16" r="1.5" fill="currentColor" stroke="none"/></svg></button>';
+    stageEl.appendChild(multiToolbarEl);
+
+    multiToolbarEl.addEventListener('click', function(e) {
+      var btn = /** @type {HTMLElement} */ (e.target).closest('[data-action]');
+      if (!btn || selectedNodeIds.size < 2) return;
+      e.stopPropagation();
+      var action = btn.dataset.action;
+      if (action === 'delete') deleteSelectedNodes();
+      else if (action === 'color') toggleMultiColorPicker();
+    });
+  }
+
+  function createMultiColorPicker() {
+    if (multiColorPickerEl) return;
+    multiColorPickerEl = document.createElement('div');
+    multiColorPickerEl.id = 'multi-color-picker';
+    multiColorPickerEl.className = 'color-picker-popup';
+    multiColorPickerEl.style.display = 'none';
+
+    PALETTE_KEYS.forEach(function(key) {
+      var swatch = document.createElement('div');
+      swatch.className = 'color-swatch';
+      swatch.dataset.color = key;
+      if (key === '0') {
+        swatch.classList.add('color-swatch-clear');
+        swatch.title = 'No color';
+      } else {
+        swatch.style.background = PALETTE[key];
+        swatch.title = 'Color ' + key;
+      }
+      multiColorPickerEl.appendChild(swatch);
+    });
+    stageEl.appendChild(multiColorPickerEl);
+
+    multiColorPickerEl.addEventListener('click', function(e) {
+      var swatch = /** @type {HTMLElement} */ (e.target).closest('.color-swatch');
+      if (!swatch) return;
+      e.stopPropagation();
+      applyColorToMultiple(swatch.dataset.color);
+      hideMultiColorPicker();
+    });
+  }
+
+  function showMultiToolbar() {
+    createMultiToolbar();
+    multiToolbarEl.style.display = 'flex';
+    positionMultiToolbar();
+  }
+
+  function hideMultiToolbar() {
+    if (multiToolbarEl) multiToolbarEl.style.display = 'none';
+    hideMultiColorPicker();
+  }
+
+  function positionMultiToolbar() {
+    if (!multiToolbarEl || !selectionBoundsEl) return;
+    var left = parseFloat(selectionBoundsEl.style.left) || 0;
+    var top = parseFloat(selectionBoundsEl.style.top) || 0;
+    var width = parseFloat(selectionBoundsEl.style.width) || 0;
+    multiToolbarEl.style.left = (left + width / 2) + 'px';
+    multiToolbarEl.style.top = (top - 12) + 'px';
+  }
+
+  function toggleMultiColorPicker() {
+    createMultiColorPicker();
+    if (multiColorPickerEl.style.display !== 'none') { hideMultiColorPicker(); return; }
+    multiColorPickerEl.style.display = 'flex';
+    // Position above the multi toolbar
+    var left = parseFloat(multiToolbarEl.style.left) || 0;
+    var top = parseFloat(multiToolbarEl.style.top) || 0;
+    multiColorPickerEl.style.left = left + 'px';
+    multiColorPickerEl.style.top = (top - 38) + 'px';
+  }
+
+  function hideMultiColorPicker() {
+    if (multiColorPickerEl) multiColorPickerEl.style.display = 'none';
+  }
+
+  function applyColorToMultiple(colorKey) {
+    selectedNodeIds.forEach(function(id) {
+      var node = findNode(id);
+      if (!node) return;
+      if (colorKey === '0') delete node.color;
+      else node.color = colorKey;
+      // Re-render in place
+      var oldEl = nodeElMap.get(id);
+      if (oldEl) {
+        var newEl = renderNode(node);
+        newEl.dataset.nodeId = id;
+        oldEl.parentElement.replaceChild(newEl, oldEl);
+        nodeElMap.set(id, newEl);
+        newEl.classList.add('node-selected');
+      }
+    });
+    updateSelectionBounds();
+    positionMultiToolbar();
+    scheduleSave();
+  }
+
+  // Back-compat helper
+  function getSelectedNodeId() {
+    if (selectedNodeIds.size === 1) return selectedNodeIds.values().next().value;
+    return null;
+  }
+
+  // -----------------------------------------------------------------------
+  // Edge selection & toolbar
+  // -----------------------------------------------------------------------
+
+  function selectEdge(edgeId) {
+    deselectAll();
+    deselectEdge();
+    selectedEdgeId = edgeId;
+    var g = edgeElMap.get(edgeId);
+    if (g) g.classList.add('edge-selected');
+    showEdgeToolbar(edgeId);
+  }
+
+  function deselectEdge() {
+    if (selectedEdgeId) {
+      var g = edgeElMap.get(selectedEdgeId);
+      if (g) g.classList.remove('edge-selected');
+    }
+    selectedEdgeId = null;
+    hideEdgeToolbar();
+  }
+
+  function findEdge(id) {
+    if (!canvasData) return null;
+    return canvasData.edges.find(function(e) { return e.id === id; }) || null;
+  }
+
+  function createEdgeToolbar() {
+    if (edgeToolbarEl) return;
+    edgeToolbarEl = document.createElement('div');
+    edgeToolbarEl.id = 'edge-toolbar';
+    edgeToolbarEl.style.display = 'none';
+    edgeToolbarEl.innerHTML =
+      '<button class="toolbar-btn" data-action="delete" title="Delete edge"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>' +
+      '<button class="toolbar-btn" data-action="color" title="Color"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="7" r="1.5" fill="currentColor" stroke="none"/><circle cx="7" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="17" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="9" cy="16" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="16" r="1.5" fill="currentColor" stroke="none"/></svg></button>' +
+      '<button class="toolbar-btn" data-action="direction" title="Arrow direction"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M15 6l6 6-6 6"/></svg></button>' +
+      '<button class="toolbar-btn" data-action="label" title="Edit label"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7V4h16v3M9 20h6M12 4v16"/></svg></button>';
+    stageEl.appendChild(edgeToolbarEl);
+
+    edgeToolbarEl.addEventListener('click', function(e) {
+      var btn = /** @type {HTMLElement} */ (e.target).closest('[data-action]');
+      if (!btn || !selectedEdgeId) return;
+      e.stopPropagation();
+      var action = btn.dataset.action;
+      if (action === 'delete') deleteSelectedEdge();
+      else if (action === 'color') toggleEdgeColorPicker();
+      else if (action === 'direction') cycleEdgeDirection();
+      else if (action === 'label') editEdgeLabel();
+    });
+  }
+
+  function showEdgeToolbar(edgeId) {
+    createEdgeToolbar();
+    var edge = findEdge(edgeId);
+    if (!edge) return;
+    edgeToolbarEl.style.display = 'flex';
+    positionEdgeToolbar(edge);
+  }
+
+  function positionEdgeToolbar(edge) {
+    if (!edgeToolbarEl) return;
+    var from = findNode(edge.fromNode), to = findNode(edge.toNode);
+    if (!from || !to) return;
+    var start = getAnchor(from, edge.fromSide || 'right');
+    var end = getAnchor(to, edge.toSide || 'left');
+    var mid = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+    edgeToolbarEl.style.left = mid.x + 'px';
+    edgeToolbarEl.style.top = (mid.y - 24) + 'px';
+  }
+
+  function hideEdgeToolbar() {
+    if (edgeToolbarEl) edgeToolbarEl.style.display = 'none';
+    hideEdgeColorPicker();
+  }
+
+  function deleteSelectedEdge() {
+    if (!selectedEdgeId || !canvasData) return;
+    var eid = selectedEdgeId;
+    deselectEdge();
+    canvasData.edges = canvasData.edges.filter(function(e) { return e.id !== eid; });
+    var g = edgeElMap.get(eid);
+    if (g) g.remove();
+    edgeElMap.delete(eid);
+    scheduleSave();
+  }
+
+  function cycleEdgeDirection() {
+    var edge = findEdge(selectedEdgeId);
+    if (!edge) return;
+    // Cycle: forward (default) → backward → both → none → forward
+    var fromEnd = edge.fromEnd || 'none';
+    var toEnd = edge.toEnd === undefined ? 'arrow' : edge.toEnd;
+    if (fromEnd === 'none' && toEnd === 'arrow') {
+      // forward → backward
+      edge.fromEnd = 'arrow'; edge.toEnd = 'none';
+    } else if (fromEnd === 'arrow' && toEnd === 'none') {
+      // backward → both
+      edge.fromEnd = 'arrow'; edge.toEnd = 'arrow';
+    } else if (fromEnd === 'arrow' && toEnd === 'arrow') {
+      // both → none
+      edge.fromEnd = 'none'; edge.toEnd = 'none';
+    } else {
+      // none → forward
+      delete edge.fromEnd; delete edge.toEnd;
+    }
+    reRenderEdge(edge);
+    scheduleSave();
+  }
+
+  function editEdgeLabel() {
+    var edge = findEdge(selectedEdgeId);
+    if (!edge) return;
+    var from = findNode(edge.fromNode), to = findNode(edge.toNode);
+    if (!from || !to) return;
+    var start = getAnchor(from, edge.fromSide || 'right');
+    var end = getAnchor(to, edge.toSide || 'left');
+    var mid = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+
+    mode = 'editing';
+    hideEdgeToolbar();
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'edge-label-editor';
+    input.value = edge.label || edge.text || '';
+    input.style.left = mid.x + 'px';
+    input.style.top = mid.y + 'px';
+    stageEl.appendChild(input);
+    input.focus();
+    input.select();
+
+    function finish() {
+      if (!input.parentElement) return;
+      var val = input.value.trim();
+      if (val) { edge.label = val; } else { delete edge.label; delete edge.text; }
+      input.remove();
+      mode = 'idle';
+      reRenderEdge(edge);
+      selectEdge(edge.id);
+      scheduleSave();
+    }
+    input.addEventListener('blur', finish);
+    input.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') { input.removeEventListener('blur', finish); finish(); }
+      if (e.key === 'Escape') { input.removeEventListener('blur', finish); input.remove(); mode = 'idle'; selectEdge(edge.id); }
+      e.stopPropagation();
+    });
+  }
+
+  function reRenderEdge(edge) {
+    var g = edgeElMap.get(edge.id);
+    var wasSelected = g && g.classList.contains('edge-selected');
+    if (g) g.remove();
+    edgeElMap.delete(edge.id);
+    renderSingleEdge(edge);
+    if (wasSelected) {
+      var newG = edgeElMap.get(edge.id);
+      if (newG) newG.classList.add('edge-selected');
+    }
+  }
+
+  // Edge color picker
+  function createEdgeColorPicker() {
+    if (edgeColorPickerEl) return;
+    edgeColorPickerEl = document.createElement('div');
+    edgeColorPickerEl.id = 'edge-color-picker';
+    edgeColorPickerEl.className = 'color-picker-popup';
+    edgeColorPickerEl.style.display = 'none';
+    PALETTE_KEYS.forEach(function(key) {
+      var swatch = document.createElement('div');
+      swatch.className = 'color-swatch';
+      swatch.dataset.color = key;
+      if (key === '0') { swatch.classList.add('color-swatch-clear'); swatch.title = 'No color'; }
+      else { swatch.style.background = PALETTE[key]; swatch.title = 'Color ' + key; }
+      edgeColorPickerEl.appendChild(swatch);
+    });
+    stageEl.appendChild(edgeColorPickerEl);
+
+    edgeColorPickerEl.addEventListener('click', function(e) {
+      var swatch = /** @type {HTMLElement} */ (e.target).closest('.color-swatch');
+      if (!swatch || !selectedEdgeId) return;
+      e.stopPropagation();
+      var edge = findEdge(selectedEdgeId);
+      if (!edge) return;
+      var c = swatch.dataset.color;
+      if (c === '0') delete edge.color;
+      else edge.color = c;
+      reRenderEdge(edge);
+      selectEdge(edge.id);
+      hideEdgeColorPicker();
+      scheduleSave();
+    });
+  }
+
+  function toggleEdgeColorPicker() {
+    createEdgeColorPicker();
+    if (edgeColorPickerEl.style.display !== 'none') { hideEdgeColorPicker(); return; }
+    if (!edgeToolbarEl) return;
+    edgeColorPickerEl.style.display = 'flex';
+    edgeColorPickerEl.style.left = edgeToolbarEl.style.left;
+    var top = parseFloat(edgeToolbarEl.style.top) || 0;
+    edgeColorPickerEl.style.top = (top - 38) + 'px';
+  }
+
+  function hideEdgeColorPicker() {
+    if (edgeColorPickerEl) edgeColorPickerEl.style.display = 'none';
+  }
+
+  // -----------------------------------------------------------------------
+  // Box selection
+  // -----------------------------------------------------------------------
+
+  function startBoxSelect(event) {
+    var pos = clientToCanvas(event.clientX, event.clientY);
+    var el = document.createElement('div');
+    el.id = 'select-box';
+    stageEl.appendChild(el);
+    mode = 'selecting';
+    selectBoxState = { startMX: event.clientX, startMY: event.clientY, startCX: pos.x, startCY: pos.y, el: el, moved: false };
+  }
+
+  function getNodesInRect(x1, y1, x2, y2) {
+    var ids = [];
+    if (canvasData) {
+      canvasData.nodes.forEach(function(n) {
+        if (n.type === 'group') {
+          // Groups: must be fully contained
+          if (n.x >= x1 && n.y >= y1 && n.x + n.width <= x2 && n.y + n.height <= y2) ids.push(n.id);
+        } else {
+          // Other nodes: any overlap
+          if (n.x + n.width > x1 && n.x < x2 && n.y + n.height > y1 && n.y < y2) ids.push(n.id);
+        }
+      });
+    }
+    return ids;
+  }
+
+  function onBoxSelectMove(event) {
+    if (!selectBoxState) return;
+    var dx = event.clientX - selectBoxState.startMX;
+    var dy = event.clientY - selectBoxState.startMY;
+    if (!selectBoxState.moved && Math.abs(dx) + Math.abs(dy) < DRAG_THRESHOLD) return;
+    selectBoxState.moved = true;
+
+    var cur = clientToCanvas(event.clientX, event.clientY);
+    var x1 = Math.min(selectBoxState.startCX, cur.x), y1 = Math.min(selectBoxState.startCY, cur.y);
+    var x2 = Math.max(selectBoxState.startCX, cur.x), y2 = Math.max(selectBoxState.startCY, cur.y);
+    selectBoxState.el.style.left = x1 + 'px';
+    selectBoxState.el.style.top = y1 + 'px';
+    selectBoxState.el.style.width = (x2 - x1) + 'px';
+    selectBoxState.el.style.height = (y2 - y1) + 'px';
+    selectBoxState.el.style.display = 'block';
+
+    // Live preview: highlight nodes inside the rect
+    var previewIds = getNodesInRect(x1, y1, x2, y2);
+    var previewSet = new Set(previewIds);
+
+    // Remove preview from nodes no longer in rect
+    if (selectBoxState.previewIds) {
+      selectBoxState.previewIds.forEach(function(id) {
+        if (!previewSet.has(id)) {
+          var el = nodeElMap.get(id);
+          if (el) el.classList.remove('node-selected');
+        }
+      });
+    }
+    // Add preview to new nodes
+    previewIds.forEach(function(id) {
+      var el = nodeElMap.get(id);
+      if (el) el.classList.add('node-selected');
+    });
+    selectBoxState.previewIds = previewSet;
+
+    // Show bounding box preview if 2+ nodes
+    if (previewIds.length >= 2) {
+      selectedNodeIds = previewSet; // temporarily set for updateSelectionBounds
+      showSelectionBounds();
+      selectedNodeIds = new Set(); // reset
+    } else {
+      hideSelectionBounds();
+    }
+  }
+
+  function onBoxSelectEnd(event) {
+    if (!selectBoxState) { mode = 'idle'; return; }
+    var wasMoved = selectBoxState.moved;
+    var el = selectBoxState.el;
+
+    // Clear preview highlights
+    if (selectBoxState.previewIds) {
+      selectBoxState.previewIds.forEach(function(id) {
+        var nodeEl = nodeElMap.get(id);
+        if (nodeEl) nodeEl.classList.remove('node-selected');
+      });
+    }
+    hideSelectionBounds();
+
+    if (wasMoved) {
+      var cur = clientToCanvas(event.clientX, event.clientY);
+      var x1 = Math.min(selectBoxState.startCX, cur.x), y1 = Math.min(selectBoxState.startCY, cur.y);
+      var x2 = Math.max(selectBoxState.startCX, cur.x), y2 = Math.max(selectBoxState.startCY, cur.y);
+      var ids = getNodesInRect(x1, y1, x2, y2);
+      if (ids.length > 0) selectNodes(ids);
+    }
+    el.remove();
+    selectBoxState = null;
+    mode = 'idle';
+  }
+
+  // -----------------------------------------------------------------------
+  // Copy / Paste
+  // -----------------------------------------------------------------------
+
+  window.addEventListener('keydown', function(event) {
+    if (mode === 'editing') return;
+
+    // Delete selected nodes
+    if ((event.key === 'Delete' || event.key === 'Backspace') && selectedNodeIds.size > 0) {
+      event.preventDefault();
+      deleteSelectedNodes();
+      return;
+    }
+  });
+
+  function getSelectionClipData() {
+    if (!canvasData || selectedNodeIds.size === 0) return null;
+
+    // Collect selected nodes; for groups, also include fully-contained children
+    var allIds = new Set(selectedNodeIds);
+    selectedNodeIds.forEach(function(id) {
+      var n = findNode(id);
+      if (n && n.type === 'group') {
+        getNodesContainedIn(n).forEach(function(cid) { allIds.add(cid); });
+      }
+    });
+
+    var selNodes = canvasData.nodes.filter(function(n) { return allIds.has(n.id); }).map(stripEnrichment);
+    var selEdges = canvasData.edges.filter(function(e) {
+      return allIds.has(e.fromNode) && allIds.has(e.toNode);
+    }).map(stripEnrichment);
+
+    return JSON.stringify({ _vsob: true, nodes: selNodes, edges: selEdges });
+  }
+
+  // -----------------------------------------------------------------------
+  // Clipboard via keydown — no VS Code keybindings, events reach webview
+  // -----------------------------------------------------------------------
+
+  document.addEventListener('keydown', function(e) {
+    if (!(e.metaKey || e.ctrlKey)) return;
+    var key = e.key.toLowerCase();
+    if (key !== 'c' && key !== 'x' && key !== 'v') return;
+
+    // When editing a textarea, let native browser copy/cut/paste handle it
+    if (mode === 'editing') return;
+
+    // Canvas mode
+    e.preventDefault();
+    if (key === 'c' && selectedNodeIds.size > 0) {
+      var clipData = getSelectionClipData();
+      if (clipData) {
+        // Write to system clipboard via extension host
+        vscodeApi.postMessage({ type: 'clipboardCopy', text: clipData });
+      }
+    } else if (key === 'x' && selectedNodeIds.size > 0) {
+      var clipData = getSelectionClipData();
+      if (clipData) {
+        vscodeApi.postMessage({ type: 'clipboardCopy', text: clipData });
+      }
+      deleteSelectedNodes();
+    } else if (key === 'v') {
+      // Request system clipboard from extension host
+      vscodeApi.postMessage({ type: 'clipboardPasteRequest' });
+    }
+  });
+
+  function doPaste(text) {
+    if (!canvasData) return;
+    var parsed;
+    try { parsed = JSON.parse(text); } catch (_) { return; }
+    if (!parsed || !parsed._vsob || !Array.isArray(parsed.nodes) || parsed.nodes.length === 0) return;
+
+    // Compute the bounding center of the copied nodes
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    parsed.nodes.forEach(function(n) {
+      var nx = n.x || 0, ny = n.y || 0, nw = n.width || 200, nh = n.height || 100;
+      if (nx < minX) minX = nx;
+      if (ny < minY) minY = ny;
+      if (nx + nw > maxX) maxX = nx + nw;
+      if (ny + nh > maxY) maxY = ny + nh;
+    });
+    var srcCenterX = (minX + maxX) / 2;
+    var srcCenterY = (minY + maxY) / 2;
+
+    // Paste at viewport center
+    var rect = viewportEl.getBoundingClientRect();
+    var viewCenter = clientToCanvas(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    var dx = viewCenter.x - srcCenterX;
+    var dy = viewCenter.y - srcCenterY;
+
+    // Generate new IDs and shift positions
+    var idMap = {};
+    var newNodes = parsed.nodes.map(function(n) {
+      var newId = generateId();
+      idMap[n.id] = newId;
+      return Object.assign({}, n, { id: newId, x: Math.round((n.x || 0) + dx), y: Math.round((n.y || 0) + dy) });
+    });
+    var newEdges = (parsed.edges || []).map(function(e) {
+      if (!idMap[e.fromNode] || !idMap[e.toNode]) return null;
+      return Object.assign({}, e, { id: generateId(), fromNode: idMap[e.fromNode], toNode: idMap[e.toNode] });
+    }).filter(Boolean);
+
+    // Add to canvas
+    newNodes.forEach(function(n) {
+      canvasData.nodes.push(n);
+      var el = renderNode(n);
+      el.dataset.nodeId = n.id;
+      if (n.type === 'group') groupsEl.appendChild(el); else nodesEl.appendChild(el);
+      nodeElMap.set(n.id, el);
+    });
+    newEdges.forEach(function(e) {
+      canvasData.edges.push(e);
+      renderSingleEdge(e);
+    });
+
+    // Select only the non-group pasted nodes (groups select on full containment)
+    var selectableIds = newNodes.filter(function(n) { return n.type !== 'group'; }).map(function(n) { return n.id; });
+    selectNodes(selectableIds);
+    scheduleSave();
+  }
+
+  // -----------------------------------------------------------------------
+  // Floating toolbar
+  // -----------------------------------------------------------------------
+
+  function createToolbar() {
+    if (toolbarEl) return;
+    toolbarEl = document.createElement('div');
+    toolbarEl.id = 'node-toolbar';
+    toolbarEl.style.display = 'none';
+    toolbarEl.innerHTML =
+      '<button class="toolbar-btn" data-action="delete" title="Delete"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>' +
+      '<button class="toolbar-btn" data-action="color" title="Color"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="7" r="1.5" fill="currentColor" stroke="none"/><circle cx="7" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="17" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="9" cy="16" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="16" r="1.5" fill="currentColor" stroke="none"/></svg></button>' +
+      '<button class="toolbar-btn" data-action="edit" title="Edit text"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 8l4 4-6 6H7v-3l5-5z"/></svg></button>';
+    stageEl.appendChild(toolbarEl);
+
+    toolbarEl.addEventListener('click', function(e) {
+      var btn = /** @type {HTMLElement} */ (e.target).closest('[data-action]');
+      var sid = getSelectedNodeId();
+      if (!btn || !sid) return;
+      e.stopPropagation();
+      var action = btn.dataset.action;
+      if (action === 'delete') deleteSelectedNodes();
+      else if (action === 'edit') {
+        var nd = findNode(sid);
+        if (nd && nd.type === 'group') startGroupLabelEdit(sid);
+        else startTextEdit(sid);
+      }
+      else if (action === 'color') toggleColorPicker();
+    });
+  }
+
+  function showToolbar(nodeId) {
+    createToolbar();
+    var node = findNode(nodeId);
+    if (!node) return;
+    toolbarEl.style.display = 'flex';
+    positionToolbar(node);
+  }
+
+  function positionToolbar(node) {
+    if (!toolbarEl) return;
+    toolbarEl.style.left = (node.x + node.width / 2) + 'px';
+    toolbarEl.style.top = (node.y - 12) + 'px';
+  }
+
+  function hideToolbar() {
+    if (toolbarEl) toolbarEl.style.display = 'none';
+    hideColorPicker();
+  }
+
+  // -----------------------------------------------------------------------
+  // Color picker
+  // -----------------------------------------------------------------------
+
+  function createColorPicker() {
+    if (colorPickerEl) return;
+    colorPickerEl = document.createElement('div');
+    colorPickerEl.id = 'color-picker';
+    colorPickerEl.style.display = 'none';
+
+    // Clear (no color) + 8 palette colors
+    PALETTE_KEYS.forEach(function(key) {
+      var swatch = document.createElement('div');
+      swatch.className = 'color-swatch';
+      swatch.dataset.color = key;
+      if (key === '0') {
+        swatch.classList.add('color-swatch-clear');
+        swatch.title = 'No color';
+      } else {
+        swatch.style.background = PALETTE[key];
+        swatch.title = 'Color ' + key;
+      }
+      colorPickerEl.appendChild(swatch);
+    });
+
+    stageEl.appendChild(colorPickerEl);
+
+    colorPickerEl.addEventListener('click', function(e) {
+      var swatch = /** @type {HTMLElement} */ (e.target).closest('.color-swatch');
+      var sid = getSelectedNodeId();
+      if (!swatch || !sid) return;
+      e.stopPropagation();
+      applyColorToNode(sid, swatch.dataset.color);
+      hideColorPicker();
+    });
+  }
+
+  function toggleColorPicker() {
+    createColorPicker();
+    if (colorPickerEl.style.display !== 'none') { hideColorPicker(); return; }
+    var sid = getSelectedNodeId();
+    if (!sid) return;
+    var node = findNode(sid);
+    if (!node) return;
+    colorPickerEl.style.display = 'flex';
+    colorPickerEl.style.left = (node.x + node.width / 2) + 'px';
+    colorPickerEl.style.top = (node.y - 50) + 'px';
+  }
+
+  function hideColorPicker() {
+    if (colorPickerEl) colorPickerEl.style.display = 'none';
+  }
+
+  function applyColorToNode(nodeId, colorKey) {
+    var node = findNode(nodeId);
+    if (!node) return;
+    if (colorKey === '0') {
+      delete node.color;
+    } else {
+      node.color = colorKey;
+    }
+    // Re-render node in place
+    var oldEl = nodeElMap.get(nodeId);
+    if (oldEl) {
+      var newEl = renderNode(node);
+      newEl.dataset.nodeId = nodeId;
+      oldEl.parentElement.replaceChild(newEl, oldEl);
+      nodeElMap.set(nodeId, newEl);
+    }
+    selectNode(nodeId);
+    scheduleSave();
+  }
+
+  // -----------------------------------------------------------------------
+  // Node deletion
+  // -----------------------------------------------------------------------
+
+  function deleteSelectedNodes() {
+    if (selectedNodeIds.size === 0 || !canvasData) return;
+    // For groups: only delete the group itself, not contained nodes
+    var toDelete = new Set(selectedNodeIds);
+    deselectAll();
+
+    // Only remove edges connected to non-group deleted nodes
+    var nonGroupDeleted = new Set();
+    toDelete.forEach(function(id) {
+      var n = findNode(id);
+      if (n && n.type !== 'group') nonGroupDeleted.add(id);
+    });
+    var removedEdges = canvasData.edges.filter(function(e) { return nonGroupDeleted.has(e.fromNode) || nonGroupDeleted.has(e.toNode); });
+    canvasData.edges = canvasData.edges.filter(function(e) { return !nonGroupDeleted.has(e.fromNode) && !nonGroupDeleted.has(e.toNode); });
+    canvasData.nodes = canvasData.nodes.filter(function(n) { return !toDelete.has(n.id); });
+
+    toDelete.forEach(function(id) {
+      var el = nodeElMap.get(id);
+      if (el) el.remove();
+      nodeElMap.delete(id);
+    });
+    removedEdges.forEach(function(e) {
+      var eg = edgeElMap.get(e.id);
+      if (eg) eg.remove();
+      edgeElMap.delete(e.id);
+    });
+
+    scheduleSave();
+  }
+
+  // -----------------------------------------------------------------------
+  // Node creation
+  // -----------------------------------------------------------------------
+
+  function createNode(x, y) {
+    if (!canvasData) return;
+    var node = {
+      id: generateId(),
+      type: 'text',
+      x: Math.round(x),
+      y: Math.round(y),
+      width: 260,
+      height: 60,
+      text: '',
+    };
+    canvasData.nodes.push(node);
+
+    var el = renderNode(node);
+    el.dataset.nodeId = node.id;
+    nodesEl.appendChild(el);
+    nodeElMap.set(node.id, el);
+
+    selectNode(node.id);
+    startTextEdit(node.id);
+    scheduleSave();
+  }
+
+  function createGroup(x, y) {
+    if (!canvasData) return;
+    var node = {
+      id: generateId(),
+      type: 'group',
+      x: Math.round(x),
+      y: Math.round(y),
+      width: 400,
+      height: 300,
+      label: '',
+    };
+    canvasData.nodes.push(node);
+
+    var el = renderNode(node);
+    el.dataset.nodeId = node.id;
+    groupsEl.appendChild(el);
+    nodeElMap.set(node.id, el);
+
+    selectNode(node.id);
+    startGroupLabelEdit(node.id);
+    scheduleSave();
+  }
+
+  function isClickOnGroupBorderOrLabel(event, groupEl) {
+    // Check if click is on the label
+    var target = /** @type {HTMLElement} */ (event.target);
+    if (target.closest('.group-label')) return true;
+
+    // Check if click is near the border (within 10px of any edge)
+    var pos = clientToCanvas(event.clientX, event.clientY);
+    var nodeId = groupEl.dataset.nodeId;
+    var node = findNode(nodeId);
+    if (!node) return false;
+    var borderZone = 10;
+    var x = pos.x, y = pos.y;
+    var nx = node.x, ny = node.y, nx2 = nx + node.width, ny2 = ny + node.height;
+    // Inside the node bounds?
+    if (x < nx - borderZone || x > nx2 + borderZone || y < ny - borderZone || y > ny2 + borderZone) return false;
+    // Near any edge?
+    return (x < nx + borderZone || x > nx2 - borderZone || y < ny + borderZone || y > ny2 - borderZone);
+  }
+
+  function getNodesContainedIn(groupNode) {
+    // Returns IDs of non-group nodes fully inside the group bounds
+    if (!canvasData) return [];
+    var ids = [];
+    var gx = groupNode.x, gy = groupNode.y, gx2 = gx + groupNode.width, gy2 = gy + groupNode.height;
+    canvasData.nodes.forEach(function(n) {
+      if (n.id === groupNode.id || n.type === 'group') return;
+      if (n.x >= gx && n.y >= gy && n.x + n.width <= gx2 && n.y + n.height <= gy2) {
+        ids.push(n.id);
+      }
+    });
+    return ids;
+  }
+
+  function startGroupLabelEdit(nodeId) {
+    var node = findNode(nodeId);
+    if (!node || node.type !== 'group') return;
+    mode = 'editing';
+    hideToolbar();
+
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'group-label-editor';
+    input.value = node.label || '';
+    input.placeholder = 'Group name';
+    input.style.left = node.x + 'px';
+    input.style.top = (node.y - 4) + 'px';
+    stageEl.appendChild(input);
+    input.focus();
+    input.select();
+
+    function finish() {
+      if (!input.parentElement) return;
+      var val = input.value.trim();
+      node.label = val;
+      input.remove();
+      mode = 'idle';
+      // Re-render group
+      var oldEl = nodeElMap.get(nodeId);
+      if (oldEl) {
+        var newEl = renderNode(node);
+        newEl.dataset.nodeId = nodeId;
+        oldEl.parentElement.replaceChild(newEl, oldEl);
+        nodeElMap.set(nodeId, newEl);
+      }
+      selectNode(nodeId);
+      scheduleSave();
+    }
+    input.addEventListener('blur', finish);
+    input.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') { input.removeEventListener('blur', finish); finish(); }
+      if (e.key === 'Escape') { input.removeEventListener('blur', finish); input.remove(); mode = 'idle'; selectNode(nodeId); }
+      e.stopPropagation();
+    });
+  }
+
+  // -----------------------------------------------------------------------
+  // Node dragging
+  // -----------------------------------------------------------------------
+
+  function startDrag(event, nodeEl) {
+    var nodeId = nodeEl.dataset.nodeId;
+    var node = findNode(nodeId);
+    if (!node) return;
+
+    // If clicking an unselected node without Shift, select just this one
+    // If Shift-clicking, toggle it in the selection
+    if (event.shiftKey) {
+      if (selectedNodeIds.has(nodeId)) {
+        selectedNodeIds.delete(nodeId);
+        var el2 = nodeElMap.get(nodeId);
+        if (el2) el2.classList.remove('node-selected');
+        updateSelectionUI();
+        return;
+      } else {
+        selectNode(nodeId, true);
+      }
+    } else if (!selectedNodeIds.has(nodeId)) {
+      selectNode(nodeId);
+    }
+
+    // Build drag state for all selected nodes + children of selected groups
+    var nodeStarts = new Map();
+    var dragIds = new Set(selectedNodeIds);
+    selectedNodeIds.forEach(function(id) {
+      var n = findNode(id);
+      if (n && n.type === 'group') {
+        getNodesContainedIn(n).forEach(function(cid) { dragIds.add(cid); });
+      }
+    });
+    dragIds.forEach(function(id) {
+      var n = findNode(id);
+      if (n) nodeStarts.set(id, { x: n.x, y: n.y });
+    });
+
+    mode = 'dragging';
+    dragState = {
+      startMX: event.clientX,
+      startMY: event.clientY,
+      nodeStarts: nodeStarts,
+      moved: false,
+      clickedNodeId: nodeId,
+    };
+    event.preventDefault();
+  }
+
+  function onDragMove(event) {
+    if (!dragState) return;
+    var dx = (event.clientX - dragState.startMX) / scale;
+    var dy = (event.clientY - dragState.startMY) / scale;
+    if (!dragState.moved && Math.abs(dx) + Math.abs(dy) < DRAG_THRESHOLD) return;
+    dragState.moved = true;
+
+    dragState.nodeStarts.forEach(function(start, id) {
+      var node = findNode(id);
+      if (!node) return;
+      node.x = Math.round(start.x + dx);
+      node.y = Math.round(start.y + dy);
+      var el = nodeElMap.get(id);
+      if (el) { el.style.left = node.x + 'px'; el.style.top = node.y + 'px'; }
+      updateEdgesForNode(id);
+    });
+
+    // Update overlays
+    var sid = getSelectedNodeId();
+    if (sid) { var sn = findNode(sid); if (sn) positionOverlays(sn); }
+    if (selectedNodeIds.size > 1) { updateSelectionBounds(); positionMultiToolbar(); }
+  }
+
+  function onDragEnd(event) {
+    var wasMoved = dragState && dragState.moved;
+    var clickedId = dragState ? dragState.clickedNodeId : null;
+    mode = 'idle';
+    dragState = null;
+    if (wasMoved) {
+      scheduleSave();
+    } else if (clickedId && !event.shiftKey) {
+      selectNode(clickedId);
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // Node resize
+  // -----------------------------------------------------------------------
+
+  function showResizeHandles(_nodeId) { /* handles are now embedded in nodes */ }
+  function hideResizeHandles() { /* handles are now embedded in nodes */ }
+
+  function startResize(event, handleEl) {
+    var handle = handleEl.dataset.handle;
+    var nodeId = handleEl.dataset.nodeId;
+    if (!nodeId) return;
+    var node = findNode(nodeId);
+    if (!node) return;
+    selectNode(nodeId);
+    mode = 'resizing';
+    resizeState = {
+      nodeId: nodeId,
+      handle: handle,
+      startMX: event.clientX,
+      startMY: event.clientY,
+      oX: node.x, oY: node.y, oW: node.width, oH: node.height,
+    };
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  function onResizeMove(event) {
+    if (!resizeState) return;
+    var dx = (event.clientX - resizeState.startMX) / scale;
+    var dy = (event.clientY - resizeState.startMY) / scale;
+    var node = findNode(resizeState.nodeId);
+    if (!node) return;
+
+    var h = resizeState.handle;
+    var nx = resizeState.oX, ny = resizeState.oY, nw = resizeState.oW, nh = resizeState.oH;
+
+    if (h.includes('e')) nw = Math.max(MIN_NODE_W, resizeState.oW + dx);
+    if (h.includes('w')) { nw = Math.max(MIN_NODE_W, resizeState.oW - dx); nx = resizeState.oX + resizeState.oW - nw; }
+    if (h.includes('s')) nh = Math.max(MIN_NODE_H, resizeState.oH + dy);
+    if (h.includes('n')) { nh = Math.max(MIN_NODE_H, resizeState.oH - dy); ny = resizeState.oY + resizeState.oH - nh; }
+
+    node.x = Math.round(nx); node.y = Math.round(ny);
+    node.width = Math.round(nw); node.height = Math.round(nh);
+
+    var el = nodeElMap.get(resizeState.nodeId);
+    if (el) {
+      el.style.left = node.x + 'px'; el.style.top = node.y + 'px';
+      el.style.width = node.width + 'px'; el.style.height = node.height + 'px';
+    }
+    updateEdgesForNode(resizeState.nodeId);
+    positionOverlays(node);
+  }
+
+  function onResizeEnd(event) {
+    mode = 'idle';
+    resizeState = null;
+    scheduleSave();
+  }
+
+  // -----------------------------------------------------------------------
+  // Connection ports
+  // -----------------------------------------------------------------------
+
+  function showConnectionPorts(_nodeId) { /* ports are now embedded in nodes */ }
+  function hideConnectionPorts() { /* ports are now embedded in nodes */ }
+
+  function startConnect(event, portEl) {
+    var nodeId = portEl.dataset.nodeId;
+    var side = portEl.dataset.side;
+    if (!nodeId || !side) return;
+    mode = 'connecting';
+
+    var tempGroup = svgEl('g');
+    tempGroup.setAttribute('class', 'edge-group edge-temp-group');
+    var tempPath = svgEl('path');
+    tempPath.setAttribute('class', 'edge');
+    tempPath.setAttribute('marker-end', 'url(#arrow)');
+    tempPath.setAttribute('d', '');
+    tempGroup.appendChild(tempPath);
+    edgesEl.appendChild(tempGroup);
+
+    connectState = { fromNodeId: nodeId, fromSide: side, tempGroup: tempGroup, tempPath: tempPath, snapTarget: null };
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  var PHANTOM_W = 260, PHANTOM_H = 60;
+
+  function phantomCardPos(cursor, fromSide) {
+    // Position the phantom card so the opposite side's anchor aligns with cursor
+    var toSide = oppositeSide(fromSide);
+    var x, y;
+    if (toSide === 'left')   { x = cursor.x;                    y = cursor.y - PHANTOM_H / 2; }
+    else if (toSide === 'right')  { x = cursor.x - PHANTOM_W;        y = cursor.y - PHANTOM_H / 2; }
+    else if (toSide === 'top')    { x = cursor.x - PHANTOM_W / 2;    y = cursor.y; }
+    else /* bottom */              { x = cursor.x - PHANTOM_W / 2;    y = cursor.y - PHANTOM_H; }
+    return { x: Math.round(x), y: Math.round(y), width: PHANTOM_W, height: PHANTOM_H };
+  }
+
+  function computeEdgePath(start, fromSide, end, toSide) {
+    var dx = Math.abs(end.x - start.x), dy = Math.abs(end.y - start.y);
+    var base = Math.max(80, Math.min(260, dx * 0.5 + dy * 0.2));
+    var t1 = getTangent(fromSide, base);
+    var t2 = getTangent(toSide, base);
+    var bend = getBendOffset(start, end, fromSide, toSide);
+    var c1x = start.x + t1.x + bend.x, c1y = start.y + t1.y + bend.y;
+    var c2x = end.x + t2.x + bend.x, c2y = end.y + t2.y + bend.y;
+    return 'M ' + start.x + ' ' + start.y + ' C ' + c1x + ' ' + c1y + ' ' + c2x + ' ' + c2y + ' ' + end.x + ' ' + end.y;
+  }
+
+  function findSnapTarget(event, fromNodeId) {
+    var elUnder = document.elementFromPoint(event.clientX, event.clientY);
+    if (elUnder) {
+      var portUnder = elUnder.closest('.connection-port');
+      if (portUnder && portUnder.dataset.nodeId && portUnder.dataset.nodeId !== fromNodeId) {
+        var n = findNode(portUnder.dataset.nodeId);
+        if (n) return { node: n, side: portUnder.dataset.side };
+      }
+      var nodeUnder = elUnder.closest('.node[data-node-id]');
+      if (nodeUnder && nodeUnder.dataset.nodeId !== fromNodeId) {
+        var n2 = findNode(nodeUnder.dataset.nodeId);
+        if (n2) return { node: n2 };
+      }
+    }
+    var cursor = clientToCanvas(event.clientX, event.clientY);
+    var hit = hitTestNode(cursor.x, cursor.y, 12);
+    if (hit && hit.id !== fromNodeId) return { node: hit };
+    return null;
+  }
+
+  function onConnectMove(event) {
+    if (!connectState) return;
+    var fromNode = findNode(connectState.fromNodeId);
+    if (!fromNode) return;
+    var start = getAnchor(fromNode, connectState.fromSide);
+    var cursor = clientToCanvas(event.clientX, event.clientY);
+
+    var snap = findSnapTarget(event, connectState.fromNodeId);
+
+    var end, toSide, d;
+    if (snap) {
+      toSide = snap.side || closestSide(snap.node, cursor.x, cursor.y);
+      end = getAnchor(snap.node, toSide);
+      connectState.snapTarget = snap;
+      connectState.phantomPos = null;
+    } else {
+      // Simulate phantom card position
+      var phantom = phantomCardPos(cursor, connectState.fromSide);
+      toSide = oppositeSide(connectState.fromSide);
+      end = getAnchor(phantom, toSide);
+      connectState.snapTarget = null;
+      connectState.phantomPos = phantom;
+    }
+
+    d = computeEdgePath(start, connectState.fromSide, end, toSide);
+    connectState.tempPath.setAttribute('d', d);
+  }
+
+  function onConnectEnd(event) {
+    if (!connectState) { mode = 'idle'; return; }
+
+    var snap = findSnapTarget(event, connectState.fromNodeId);
+
+    if (snap) {
+      var cursor = clientToCanvas(event.clientX, event.clientY);
+      var toSide = snap.side || closestSide(snap.node, cursor.x, cursor.y);
+      var newEdge = {
+        id: generateId(),
+        fromNode: connectState.fromNodeId,
+        toNode: snap.node.id,
+        fromSide: connectState.fromSide,
+        toSide: toSide,
+      };
+      canvasData.edges.push(newEdge);
+      renderSingleEdge(newEdge);
+      scheduleSave();
+      connectState.tempGroup.remove();
+      connectState = null;
+      mode = 'idle';
+    } else {
+      // Keep the temp line visible — show context menu
+      var phantomPos = connectState.phantomPos;
+      var fromNodeId = connectState.fromNodeId;
+      var fromSide = connectState.fromSide;
+      var tempGroup = connectState.tempGroup;
+      connectState = null;
+      mode = 'idle';
+      showConnectContextMenu(event.clientX, event.clientY, phantomPos, fromNodeId, fromSide, tempGroup);
+    }
+  }
+
+  function showConnectContextMenu(clientX, clientY, phantomPos, fromNodeId, fromSide, tempGroup) {
+    hideConnectContextMenu();
+
+    var menu = document.createElement('div');
+    menu.id = 'connect-context-menu';
+    menu.innerHTML = '<div class="context-menu-item" data-action="add-card">Add card</div>';
+    menu.style.left = clientX + 'px';
+    menu.style.top = clientY + 'px';
+    document.body.appendChild(menu);
+
+    function cleanup(removeLine) {
+      menu.remove();
+      if (removeLine && tempGroup && tempGroup.parentElement) tempGroup.remove();
+      window.removeEventListener('mousedown', onOutside);
+    }
+
+    function onOutside(e) {
+      if (!menu.contains(e.target)) cleanup(true);
+    }
+    setTimeout(function() { window.addEventListener('mousedown', onOutside); }, 0);
+
+    menu.addEventListener('click', function(e) {
+      var item = /** @type {HTMLElement} */ (e.target).closest('[data-action]');
+      if (!item) return;
+      cleanup(true); // remove temp line — createConnectedNode will render the real one
+      if (item.dataset.action === 'add-card') {
+        createConnectedNode(phantomPos, fromNodeId, fromSide);
+      }
+    });
+  }
+
+  function hideConnectContextMenu() {
+    var existing = document.getElementById('connect-context-menu');
+    if (existing) existing.remove();
+  }
+
+  function createConnectedNode(phantomPos, fromNodeId, fromSide) {
+    if (!canvasData) return;
+    var node = {
+      id: generateId(),
+      type: 'text',
+      x: phantomPos.x,
+      y: phantomPos.y,
+      width: phantomPos.width,
+      height: phantomPos.height,
+      text: '',
+    };
+    canvasData.nodes.push(node);
+
+    var el = renderNode(node);
+    el.dataset.nodeId = node.id;
+    nodesEl.appendChild(el);
+    nodeElMap.set(node.id, el);
+
+    var toSide = oppositeSide(fromSide);
+    var newEdge = {
+      id: generateId(),
+      fromNode: fromNodeId,
+      toNode: node.id,
+      fromSide: fromSide,
+      toSide: toSide,
+    };
+    canvasData.edges.push(newEdge);
+    renderSingleEdge(newEdge);
+
+    selectNode(node.id);
+    startTextEdit(node.id);
+    scheduleSave();
+  }
+
+  function oppositeSide(side) {
+    switch (side) {
+      case 'left': return 'right';
+      case 'right': return 'left';
+      case 'top': return 'bottom';
+      case 'bottom': return 'top';
+      default: return 'left';
+    }
+  }
+
+  function hitTestNode(cx, cy, padding) {
+    if (!canvasData) return null;
+    var pad = padding || 12;
+    for (var i = canvasData.nodes.length - 1; i >= 0; i--) {
+      var n = canvasData.nodes[i];
+      if (n.type === 'group') continue;
+      if (cx >= n.x - pad && cx <= n.x + n.width + pad && cy >= n.y - pad && cy <= n.y + n.height + pad) return n;
+    }
+    return null;
+  }
+
+  function closestSide(node, cx, cy) {
+    var mx = node.x + node.width / 2, my = node.y + node.height / 2;
+    var dx = cx - mx, dy = cy - my;
+    var ax = Math.abs(dx) / node.width, ay = Math.abs(dy) / node.height;
+    if (ax > ay) return dx > 0 ? 'right' : 'left';
+    return dy > 0 ? 'bottom' : 'top';
+  }
+
+  // -----------------------------------------------------------------------
+  // Text editing
+  // -----------------------------------------------------------------------
+
+  function startTextEdit(nodeId) {
+    var node = findNode(nodeId);
+    if (!node || node.type !== 'text') return;
+    mode = 'editing';
+    hideToolbar();
+    var ta = document.createElement('textarea');
+    ta.className = 'node-text-editor';
+    ta.value = node.text || '';
+    ta.style.left = node.x + 'px';
+    ta.style.top = node.y + 'px';
+    ta.style.width = node.width + 'px';
+    ta.style.height = node.height + 'px';
+    stageEl.appendChild(ta);
+    ta.focus();
+    ta.select();
+
+    function finish() {
+      if (!ta.parentElement) return;
+      node.text = ta.value;
+      ta.remove();
+      mode = 'idle';
+      // Re-render node content
+      var oldEl = nodeElMap.get(nodeId);
+      if (oldEl) {
+        var newEl = renderNode(node);
+        newEl.dataset.nodeId = nodeId;
+        oldEl.parentElement.replaceChild(newEl, oldEl);
+        nodeElMap.set(nodeId, newEl);
+      }
+      selectNode(nodeId);
+      scheduleSave();
+    }
+
+    // Close on click outside (not blur — blur fires when VS Code steals focus for keybindings)
+    function onMouseDownOutside(e) {
+      if (ta.contains(e.target)) return;
+      document.removeEventListener('mousedown', onMouseDownOutside, true);
+      finish();
+    }
+    document.addEventListener('mousedown', onMouseDownOutside, true);
+
+    ta.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape') { document.removeEventListener('mousedown', onMouseDownOutside, true); node.text = ta.value; ta.remove(); mode = 'idle'; selectNode(nodeId); scheduleSave(); }
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { document.removeEventListener('mousedown', onMouseDownOutside, true); finish(); }
+      // Don't stop propagation for Cmd+C/V/X — let them bubble for native clipboard
+      if (!((e.metaKey || e.ctrlKey) && (e.key === 'c' || e.key === 'x' || e.key === 'v' || e.key === 'a'))) {
+        e.stopPropagation();
+      }
+    });
+  }
+
+  // -----------------------------------------------------------------------
+  // Overlay positioning helpers
+  // -----------------------------------------------------------------------
+
+  function positionOverlays(node) {
+    if (toolbarEl && toolbarEl.style.display !== 'none') positionToolbar(node);
+  }
+
+  // -----------------------------------------------------------------------
+  // Edge updates
+  // -----------------------------------------------------------------------
+
+  function updateEdgesForNode(nodeId) {
+    if (!canvasData) return;
+    canvasData.edges.forEach(function(edge) {
+      if (edge.fromNode !== nodeId && edge.toNode !== nodeId) return;
+      var g = edgeElMap.get(edge.id);
+      if (!g) return;
+      var from = findNode(edge.fromNode), to = findNode(edge.toNode);
+      if (!from || !to) return;
+
+      var start = getAnchor(from, edge.fromSide || 'right');
+      var end = getAnchor(to, edge.toSide || 'left');
+      var dx = Math.abs(end.x - start.x), dy = Math.abs(end.y - start.y);
+      var base = Math.max(80, Math.min(260, dx * 0.5 + dy * 0.2));
+      var t1 = getTangent(edge.fromSide || 'right', base);
+      var t2 = getTangent(edge.toSide || 'left', base);
+      var bend = getBendOffset(start, end, edge.fromSide, edge.toSide);
+      var c1x = start.x + t1.x + bend.x, c1y = start.y + t1.y + bend.y;
+      var c2x = end.x + t2.x + bend.x, c2y = end.y + t2.y + bend.y;
+      var d = 'M ' + start.x + ' ' + start.y + ' C ' + c1x + ' ' + c1y + ' ' + c2x + ' ' + c2y + ' ' + end.x + ' ' + end.y;
+
+      var path = g.querySelector('path.edge');
+      if (path) path.setAttribute('d', d);
+      var hitPath = g.querySelector('path.edge-hit');
+      if (hitPath) hitPath.setAttribute('d', d);
+
+      var label = g.querySelector('text.edge-label');
+      if (label) {
+        var mid = getCubicMidpoint(start, end, { x: c1x, y: c1y }, { x: c2x, y: c2y });
+        label.setAttribute('x', String(mid.x));
+        label.setAttribute('y', String(mid.y));
+      }
+    });
+  }
+
+  function renderSingleEdge(edge) {
+    var from = findNode(edge.fromNode), to = findNode(edge.toNode);
+    if (!from || !to) return;
+    var g = renderEdge(edge, from, to, svgDefs, markerCache);
+    g.dataset.edgeId = edge.id;
+    edgesEl.appendChild(g);
+    edgeElMap.set(edge.id, g);
+  }
+
+  // -----------------------------------------------------------------------
+  // Canvas rendering
+  // -----------------------------------------------------------------------
+
+  function renderCanvas(model) {
+    nodesEl.innerHTML = '';
+    groupsEl.innerHTML = '';
+    edgesEl.innerHTML = '';
+    nodeElMap.clear();
+    edgeElMap.clear();
+    deselectAll();
+
+    svgDefs = svgEl('defs');
+    markerCache = new Map();
+    svgDefs.appendChild(createArrowMarker('arrow', 'var(--edge)'));
+    markerCache.set('default', 'arrow');
+    edgesEl.appendChild(svgDefs);
+    statusEl.textContent = '';
+
+    if (!model || model.error) { statusEl.textContent = (model && model.error) || 'No data'; return; }
+
+    var data = model.data || {};
+    var nodes = Array.isArray(data.nodes) ? data.nodes : [];
+    var edges = Array.isArray(data.edges) ? data.edges : [];
+
+    if (nodes.length === 0) { statusEl.textContent = 'Double-click to create a node'; }
+
+    // Store local mutable copy
+    canvasData = { nodes: nodes.slice(), edges: edges.slice() };
+
+    var bounds = getBounds(nodes);
+    var padding = 160;
+    var width = bounds.maxX - bounds.minX + padding * 2;
+    var height = bounds.maxY - bounds.minY + padding * 2;
+
+    edgesEl.setAttribute('width', String(width));
+    edgesEl.setAttribute('height', String(height));
+    edgesEl.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+
+    baseOffsetX = -bounds.minX + padding;
+    baseOffsetY = -bounds.minY + padding;
+    applyTransform();
+
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var el = renderNode(node);
+      el.dataset.nodeId = node.id;
+      if (node.type === 'group') groupsEl.appendChild(el); else nodesEl.appendChild(el);
+      nodeElMap.set(node.id, el);
+    }
+
+    for (var j = 0; j < edges.length; j++) {
+      var edge = edges[j];
+      var from = findNode(edge.fromNode), to = findNode(edge.toNode);
+      if (!from || !to) continue;
+      var g = renderEdge(edge, from, to, svgDefs, markerCache);
+      g.dataset.edgeId = edge.id;
+      edgesEl.appendChild(g);
+      edgeElMap.set(edge.id, g);
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // Transform helpers
+  // -----------------------------------------------------------------------
+
+  function applyTransform() {
+    stageEl.style.transform = 'translate(' + (baseOffsetX + panX) + 'px, ' + (baseOffsetY + panY) + 'px) scale(' + scale + ')';
+  }
+
+  function getBounds(nodes) {
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      var x = n.x || 0, y = n.y || 0, w = n.width || 200, h = n.height || 80;
+      minX = Math.min(minX, x); minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x + w); maxY = Math.max(maxY, y + h);
+    }
+    if (!Number.isFinite(minX)) { minX = -400; minY = -300; maxX = 400; maxY = 300; }
+    return { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
+  }
+
+  // -----------------------------------------------------------------------
+  // Node rendering
+  // -----------------------------------------------------------------------
+
+  function renderNode(node) {
+    var el = document.createElement('div');
+    el.className = 'node node-' + (node.type || 'text');
+    applyNodeColor(el, node);
+    el.style.left = (node.x || 0) + 'px';
+    el.style.top = (node.y || 0) + 'px';
+    el.style.width = (node.width || 200) + 'px';
+    el.style.height = (node.height || 80) + 'px';
+
+    if (node.type === 'group') {
+      renderGroupNode(el, node);
+    } else {
+      // Wrap content in clipping container so node can overflow:visible for ports
+      var content = document.createElement('div');
+      content.className = 'node-content-wrap';
+      if (node.type === 'link') renderLinkNode(content, node);
+      else if (node.type === 'file') renderFileNode(content, node);
+      else renderTextNode(content, node);
+      el.appendChild(content);
+
+      // Connection ports sit outside the clipping wrapper
+      ['top','right','bottom','left'].forEach(function(side) {
+        var p = document.createElement('div');
+        p.className = 'connection-port connection-port-' + side;
+        p.dataset.side = side;
+        p.dataset.nodeId = node.id;
+        el.appendChild(p);
+      });
+    }
+
+    // Resize handles on all nodes (visible on hover)
+    ['nw','n','ne','e','se','s','sw','w'].forEach(function(h) {
+      var d = document.createElement('div');
+      d.className = 'resize-handle resize-handle-' + h;
+      d.dataset.handle = h;
+      d.dataset.nodeId = node.id;
+      el.appendChild(d);
+    });
+
+    return el;
+  }
+
+  function renderGroupNode(el, node) {
+    el.classList.add('node-group');
+    if (node.label) {
+      var label = document.createElement('div');
+      label.className = 'group-label';
+      label.textContent = node.label;
+      el.appendChild(label);
+    }
+  }
+
+  function renderLinkNode(el, node) {
+    el.classList.add('node-link');
+    if (node.url) { el.classList.add('node-link-clickable'); el.dataset.url = node.url; }
+    var label = document.createElement('div');
+    label.className = 'node-label';
+    label.textContent = node.url || '';
+    el.appendChild(label);
+    var preview = document.createElement('div');
+    preview.className = 'node-preview';
+    preview.textContent = 'Not supported';
+    el.appendChild(preview);
+  }
+
+  function renderFileNode(el, node) {
+    el.classList.add('node-file');
+    if (isCanvasFile(node)) renderCanvasFileNode(el, node);
+    else if (isImageFile(node)) renderImageFileNode(el, node);
+    else renderGenericFileNode(el, node);
+  }
+
+  function renderCanvasFileNode(el, node) {
+    el.classList.add('node-canvas-file');
+    if (node._filePath) { el.classList.add('node-canvas-clickable'); el.dataset.canvasPath = node._filePath; }
+    var label = document.createElement('div');
+    label.className = 'node-label';
+    label.textContent = node.file || 'Canvas';
+    el.appendChild(label);
+    var canvasD = getCanvasData(node);
+    if (canvasD) { el.appendChild(renderMiniCanvas(canvasD, node.width || 200, node.height || 120)); }
+    else {
+      var placeholder = document.createElement('div');
+      placeholder.className = 'mini-canvas';
+      el.appendChild(placeholder);
+      loadCanvasPreview(node, placeholder, node.width || 200, node.height || 120);
+    }
+  }
+
+  function renderImageFileNode(el, node) {
+    var label = document.createElement('div');
+    label.className = 'node-label';
+    label.textContent = node.file || 'Image';
+    el.appendChild(label);
+    var img = document.createElement('img');
+    img.className = 'node-image';
+    img.alt = node.file || 'image';
+    img.decoding = 'async';
+    img.loading = 'lazy';
+    var attemptedFallback = false;
+    if (node._fileUri) img.src = node._fileUri;
+    else if (node._imageDataUri) img.src = node._imageDataUri;
+    img.addEventListener('error', function() {
+      if (!attemptedFallback && node._imageDataUri && img.src !== node._imageDataUri) { attemptedFallback = true; img.src = node._imageDataUri; return; }
+      statusEl.textContent = 'Failed to load image: ' + (node.file || '');
+    });
+    el.appendChild(img);
+  }
+
+  function renderGenericFileNode(el, node) {
+    var fileName = node.file || 'File';
+    var isMd = fileName.toLowerCase().endsWith('.md');
+    var isBase = fileName.toLowerCase().endsWith('.base');
+    if (node.file) { var label = document.createElement('div'); label.className = 'node-label'; label.textContent = node.file; el.appendChild(label); }
+    if (!isMd) { var title = document.createElement('div'); title.className = 'node-title'; title.textContent = fileName; el.appendChild(title); }
+    var preview = document.createElement('div');
+    preview.className = 'node-preview';
+    if (isBase) preview.textContent = 'Not supported';
+    else if (node._fileError) { preview.textContent = node._fileError; preview.classList.add('node-error'); }
+    else if (node._fileText && shouldUseCustomMarkdown(node._fileText)) { preview.innerHTML = renderMarkdown(node._fileText); highlightCodeBlocks(preview); }
+    else if (node._fileHtml) { preview.innerHTML = node._fileHtml; highlightCodeBlocks(preview); }
+    else if (node._fileText) { preview.innerHTML = renderMarkdown(node._fileText); highlightCodeBlocks(preview); }
+    else preview.textContent = 'No preview available';
+    if (isMd) {
+      if (node._filePath) { el.classList.add('node-md-clickable'); el.dataset.mdPath = node._filePath; }
+      preview.classList.add('node-preview-md');
+      var header = document.createElement('div');
+      header.className = 'node-title node-title-md node-title-md-inline';
+      header.textContent = fileName.slice(0, -3);
+      preview.prepend(header);
+    }
+    el.appendChild(preview);
+  }
+
+  function renderTextNode(el, node) {
+    var text = node.text || '';
+    var body = document.createElement('div');
+    if (shouldUseCustomMarkdown(text)) {
+      body.className = 'node-preview node-text-markdown';
+      body.innerHTML = renderMarkdown(text);
+      highlightCodeBlocks(body);
+    } else {
+      body.className = 'node-title node-title-multiline';
+      body.innerHTML = renderTextNodeContent(text);
+      var linesCount = getLineCount(text);
+      body.dataset.lines = String(linesCount);
+      body.classList.add(linesCount === 1 ? 'node-text-lines-1' : 'node-text-lines-3');
+    }
+    el.appendChild(body);
+  }
+
+  // -----------------------------------------------------------------------
+  // Edge rendering
+  // -----------------------------------------------------------------------
+
+  function renderEdge(edge, from, to, defs, mc) {
+    var start = getAnchor(from, edge.fromSide || 'right');
+    var end = getAnchor(to, edge.toSide || 'left');
+    var dx = Math.abs(end.x - start.x), dy = Math.abs(end.y - start.y);
+    var base = Math.max(80, Math.min(260, dx * 0.5 + dy * 0.2));
+    var t1 = getTangent(edge.fromSide || 'right', base);
+    var t2 = getTangent(edge.toSide || 'left', base);
+    var bend = getBendOffset(start, end, edge.fromSide, edge.toSide);
+    var c1x = start.x + t1.x + bend.x, c1y = start.y + t1.y + bend.y;
+    var c2x = end.x + t2.x + bend.x, c2y = end.y + t2.y + bend.y;
+
+    var d = 'M ' + start.x + ' ' + start.y + ' C ' + c1x + ' ' + c1y + ' ' + c2x + ' ' + c2y + ' ' + end.x + ' ' + end.y;
+    var group = svgEl('g');
+    group.setAttribute('class', 'edge-group');
+
+    // Invisible wide hit-area for hover/click
+    var hitPath = svgEl('path');
+    hitPath.setAttribute('d', d);
+    hitPath.setAttribute('class', 'edge-hit');
+    group.appendChild(hitPath);
+
+    var path = svgEl('path');
+    path.setAttribute('d', d);
+    path.setAttribute('class', 'edge');
+    var edgeColor = resolveEdgeColor(edge);
+    if (edgeColor && edgeColor.color) { path.setAttribute('stroke', edgeColor.color); path.style.setProperty('stroke', edgeColor.color, 'important'); }
+    var markerId = edgeColor ? ensureArrowMarker(defs, mc, edgeColor) : 'arrow';
+    if (shouldShowStartArrow(edge)) path.setAttribute('marker-start', 'url(#' + markerId + ')');
+    if (shouldShowEndArrow(edge)) path.setAttribute('marker-end', 'url(#' + markerId + ')');
+    group.appendChild(path);
+
+    var labelText = typeof edge.label === 'string' ? edge.label : (typeof edge.text === 'string' ? edge.text : '');
+    if (labelText) {
+      var mid = getCubicMidpoint(start, end, { x: c1x, y: c1y }, { x: c2x, y: c2y });
+      var text = svgEl('text');
+      text.setAttribute('x', String(mid.x)); text.setAttribute('y', String(mid.y));
+      text.setAttribute('class', 'edge-label');
+      if (edgeColor && edgeColor.color) text.setAttribute('fill', edgeColor.color);
+      text.textContent = labelText;
+      group.appendChild(text);
+      scheduleEdgeGap(path, text);
+    }
+    return group;
+  }
+
+  // -----------------------------------------------------------------------
+  // Edge geometry helpers
+  // -----------------------------------------------------------------------
+
+  function getAnchor(node, side) {
+    var x = node.x || 0, y = node.y || 0, w = node.width || 200, h = node.height || 80;
+    switch (side) {
+      case 'left': return { x: x, y: y + h / 2 };
+      case 'right': return { x: x + w, y: y + h / 2 };
+      case 'top': return { x: x + w / 2, y: y };
+      case 'bottom': return { x: x + w / 2, y: y + h };
+      default: return { x: x + w, y: y + h / 2 };
+    }
+  }
+
+  function getTangent(side, length) {
+    switch (side) {
+      case 'left': return { x: -length, y: 0 };
+      case 'right': return { x: length, y: 0 };
+      case 'top': return { x: 0, y: -length };
+      case 'bottom': return { x: 0, y: length };
+      default: return { x: length, y: 0 };
+    }
+  }
+
+  function getBendOffset(start, end, fromSide, toSide) {
+    if ((fromSide === 'top' || fromSide === 'bottom') && (toSide === 'top' || toSide === 'bottom')) return { x: 0, y: 0 };
+    if ((fromSide === 'left' || fromSide === 'right') && (toSide === 'left' || toSide === 'right')) return { x: 0, y: 0 };
+    var vx = end.x - start.x, vy = end.y - start.y, dist = Math.hypot(vx, vy) || 1;
+    var nx = -vy / dist, ny = vx / dist;
+    var strength = Math.min(80, Math.max(12, dist * 0.08));
+    if (fromSide === 'top' || fromSide === 'bottom' || toSide === 'top' || toSide === 'bottom') strength *= 0.5;
+    return { x: nx * strength, y: ny * strength };
+  }
+
+  function getCubicMidpoint(p0, p3, p1, p2) {
+    return {
+      x: 0.125*p0.x + 0.375*p1.x + 0.375*p2.x + 0.125*p3.x,
+      y: 0.125*p0.y + 0.375*p1.y + 0.375*p2.y + 0.125*p3.y,
+    };
+  }
+
+  function scheduleEdgeGap(pathEl, textEl) {
+    if (!pathEl || !textEl) return;
+    requestAnimationFrame(function() {
+      if (!pathEl.isConnected || !textEl.isConnected) return;
+      try {
+        var length = pathEl.getTotalLength(), bbox = textEl.getBBox();
+        var gap = Math.min(length * 0.6, bbox.width + 12);
+        if (length <= gap + 12) return;
+        var seg = (length - gap) / 2;
+        pathEl.style.strokeDasharray = seg + ' ' + gap + ' ' + seg;
+      } catch (_) {}
+    });
+  }
+
+  // -----------------------------------------------------------------------
+  // Edge color & arrow helpers
+  // -----------------------------------------------------------------------
+
+  function resolveEdgeColor(edge) {
+    var raw = edge && edge.color;
+    if (!raw) return null;
+    var value = String(raw).trim();
+    if (!value || value === '0') return null;
+    if (PALETTE[value]) return { color: PALETTE[value], key: 'c' + value };
+    if (value.startsWith('#')) return { color: value, key: 'hex-' + value.slice(1) };
+    if (value.startsWith('rgb')) return { color: value, key: 'rgb-' + value.replace(/[^a-z0-9]+/gi, '-') };
+    return { color: value, key: 'c-' + value.replace(/[^a-z0-9]+/gi, '-') };
+  }
+
+  function ensureArrowMarker(defs, mc, edgeColor) {
+    var key = edgeColor.key || edgeColor.color;
+    if (mc.has(key)) return mc.get(key);
+    var id = 'arrow-' + key;
+    defs.appendChild(createArrowMarker(id, edgeColor.color));
+    mc.set(key, id);
+    return id;
+  }
+
+  function createArrowMarker(id, color) {
+    var marker = svgEl('marker');
+    marker.setAttribute('id', id);
+    marker.setAttribute('viewBox', '0 0 10 10');
+    marker.setAttribute('refX', '9');
+    marker.setAttribute('refY', '5');
+    marker.setAttribute('markerWidth', '12');
+    marker.setAttribute('markerHeight', '12');
+    marker.setAttribute('markerUnits', 'userSpaceOnUse');
+    marker.setAttribute('orient', 'auto-start-reverse');
+    var poly = svgEl('path');
+    poly.setAttribute('d', 'M 0 0 L 10 5 L 0 10 z');
+    poly.setAttribute('fill', color);
+    marker.appendChild(poly);
+    return marker;
+  }
+
+  function shouldShowStartArrow(edge) { return edge && edge.fromEnd === 'arrow'; }
+  function shouldShowEndArrow(edge) { if (edge && edge.toEnd === 'none') return false; return true; }
+
+  // -----------------------------------------------------------------------
+  // Node color
+  // -----------------------------------------------------------------------
+
+  function applyNodeColor(el, node) {
+    if (!node || !node.color) return;
+    var raw = String(node.color).trim();
+    if (!raw || raw === '0') return;
+    if (/^[1-8]$/.test(raw)) {
+      el.classList.add('color-' + raw);
+      var accent = PALETTE[raw];
+      if (accent) {
+        el.style.setProperty('--node-accent', accent);
+        el.style.setProperty('--node-accent-text', getContrastText(accent));
+      }
+      return;
+    }
+    if (raw.startsWith('#') || raw.startsWith('rgb')) {
+      el.style.borderColor = raw;
+      el.style.boxShadow = 'inset 0 0 0 1px ' + raw + ', 0px 0.5px 1px 0.5px rgba(0,0,0,0.1)';
+      var rgb = parseColor(raw);
+      if (rgb) el.style.backgroundColor = 'color-mix(in srgb, var(--node-bg) 93%, ' + raw + ' 7%)';
+      el.style.setProperty('--node-accent', raw);
+      el.style.setProperty('--node-accent-text', getContrastText(raw));
+    }
+  }
+
+  function getContrastText(color) {
+    var rgb = parseColor(color);
+    if (!rgb) return '#000';
+    return rgbToHsl(rgb.r, rgb.g, rgb.b).s >= 0.18 ? '#000' : '#fff';
+  }
+
+  function parseColor(color) {
+    if (!color) return null;
+    var raw = String(color).trim();
+    if (raw.startsWith('#')) {
+      var hex = raw.slice(1);
+      if (hex.length === 3) return { r: parseInt(hex[0]+hex[0],16), g: parseInt(hex[1]+hex[1],16), b: parseInt(hex[2]+hex[2],16) };
+      if (hex.length === 6) return { r: parseInt(hex.slice(0,2),16), g: parseInt(hex.slice(2,4),16), b: parseInt(hex.slice(4,6),16) };
+      return null;
+    }
+    var m = raw.match(/rgba?\(([^)]+)\)/i);
+    if (!m) return null;
+    var parts = m[1].split(',').map(function(p) { return Number(p.trim()); });
+    if (parts.length < 3 || !parts.slice(0,3).every(Number.isFinite)) return null;
+    return { r: parts[0], g: parts[1], b: parts[2] };
+  }
+
+  function rgbToHsl(r, g, b) {
+    var rn = r/255, gn = g/255, bn = b/255;
+    var max = Math.max(rn,gn,bn), min = Math.min(rn,gn,bn), delta = max-min;
+    var h = 0, s = 0, l = (max+min)/2;
+    if (delta !== 0) {
+      s = l > 0.5 ? delta/(2-max-min) : delta/(max+min);
+      if (max === rn) h = (gn-bn)/delta + (gn < bn ? 6 : 0);
+      else if (max === gn) h = (bn-rn)/delta + 2;
+      else h = (rn-gn)/delta + 4;
+      h /= 6;
+    }
+    return { h: h, s: s, l: l };
+  }
+
+  // -----------------------------------------------------------------------
+  // Markdown rendering (unchanged)
+  // -----------------------------------------------------------------------
+
+  function escapeHtml(v) { return v.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+  function renderInline(line) {
+    var t = escapeHtml(line);
+    t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    t = t.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
+    t = t.replace(/`([^`]+)`/g, '<code>$1</code>');
+    t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    t = t.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    t = t.replace(/==([^=]+)==/g, '<mark>$1</mark>');
+    t = t.replace(/\[\^([^\]]+)\]/g, function(_m, id) { var s = id.replace(/[^a-z0-9_-]+/gi,''); return '<sup class="footnote-ref" id="fnref-'+s+'"><a href="#fn-'+s+'">['+s+']</a></sup>'; });
+    return t;
+  }
+
+  function renderMarkdown(source) {
+    var lines = source.split(/\r?\n/), html = '', inCode = false, listOpen = false, listType = '', codeLang = '';
+    var result = extractFootnotes(lines), cleanedLines = result.cleanedLines, footnotes = result.footnotes;
+    for (var i = 0; i < cleanedLines.length; i++) {
+      var rawLine = cleanedLines[i], line = rawLine.trimEnd();
+      if (line.startsWith('```')) {
+        if (!inCode) { if (listOpen) { html += closeList(listType); listOpen = false; listType = ''; } var lm = line.match(/^```(\w+)?/); codeLang = (lm&&lm[1])?lm[1].toLowerCase():''; html += codeLang?'<pre><code class="language-'+codeLang+'">':'<pre><code>'; inCode = true; }
+        else { html += '</code></pre>'; inCode = false; codeLang = ''; } continue;
+      }
+      if (inCode) { html += escapeHtml(rawLine)+'\n'; continue; }
+      if (isHr(line)) { if (listOpen) { html += closeList(listType); listOpen = false; listType = ''; } html += '<hr>'; continue; }
+      if (isTableHeader(line, cleanedLines[i+1])) { if (listOpen) { html += closeList(listType); listOpen = false; listType = ''; } var tl = [line, cleanedLines[i+1]]; i += 2; while (i < cleanedLines.length && isTableRow(cleanedLines[i])) { tl.push(cleanedLines[i]); i++; } i--; html += renderTable(tl); continue; }
+      if (line.startsWith('> [!')) { if (listOpen) { html += closeList(listType); listOpen = false; listType = ''; } var co = parseCallout(cleanedLines, i); html += co.html; i = co.nextIndex; continue; }
+      if (line.startsWith('> ')) { if (listOpen) { html += closeList(listType); listOpen = false; listType = ''; } var bq = parseBlockquote(cleanedLines, i); html += bq.html; i = bq.nextIndex; continue; }
+      if (line.trim().length === 0) { if (listOpen) { html += closeList(listType); listOpen = false; listType = ''; } html += '<div class="md-spacer"></div>'; continue; }
+      var ebm = line.match(/^!\[\[([^\]]+?\.base)\]\]$/i);
+      if (ebm) { if (listOpen) { html += closeList(listType); listOpen = false; listType = ''; } html += '<div class="md-unsupported">Not supported</div>'; continue; }
+      var hm = line.match(/^(#{1,6})\s+(.*)$/);
+      if (hm) { if (listOpen) { html += closeList(listType); listOpen = false; listType = ''; } html += '<h'+hm[1].length+'>'+renderInline(hm[2])+'</h'+hm[1].length+'>'; continue; }
+      var cm = line.match(/^[-*]\s+\[([ xX])\]\s+(.*)$/);
+      if (cm) { if (!listOpen || listType !== 'check') { if (listOpen) html += closeList(listType); html += '<ul class="md-checklist">'; listOpen = true; listType = 'check'; } var ck = cm[1].toLowerCase()==='x'; html += '<li class="md-checklist-item"><span class="'+(ck?'md-checkbox md-checkbox-checked':'md-checkbox')+'" aria-hidden="true"></span><span class="md-checklist-text">'+renderInline(cm[2])+'</span></li>'; continue; }
+      var lm2 = line.match(/^[-*]\s+(.*)$/);
+      if (lm2) { if (!listOpen || listType !== 'ul') { if (listOpen) html += closeList(listType); html += '<ul>'; listOpen = true; listType = 'ul'; } html += '<li>'+renderInline(lm2[1])+'</li>'; continue; }
+      var om = line.match(/^(\d+)\.\s+(.*)$/);
+      if (om) { if (!listOpen || listType !== 'ol') { if (listOpen) html += closeList(listType); html += '<ol>'; listOpen = true; listType = 'ol'; } html += '<li>'+renderInline(om[2])+'</li>'; continue; }
+      if (listOpen) { html += closeList(listType); listOpen = false; listType = ''; }
+      html += '<p>'+renderInline(line)+'</p>';
+    }
+    if (listOpen) html += closeList(listType);
+    if (inCode) html += '</code></pre>';
+    if (Object.keys(footnotes).length > 0) html += renderFootnotes(footnotes);
+    return html;
+  }
+  function closeList(t) { return t==='ol'?'</ol>':'</ul>'; }
+  function renderTextNodeContent(s) { var l = s.split(/\r?\n/); while (l.length>1&&l[l.length-1].trim()==='') l.pop(); return l.map(renderInline).join('<br>'); }
+  function getLineCount(s) { var l = s.split(/\r?\n/); while (l.length>1&&l[l.length-1].trim()==='') l.pop(); return Math.max(1,l.length); }
+  function extractFootnotes(lines) { var fn = {}, cl = []; for (var j=0;j<lines.length;j++) { var m=lines[j].match(/^\[\^([^\]]+)\]:(.*)$/); if (m) { var id=m[1].trim(); if(id) fn[id]=m[2].trim(); } else cl.push(lines[j]); } return {cleanedLines:cl,footnotes:fn}; }
+  function renderFootnotes(fn) { var items = Object.keys(fn).map(function(id) { var s=id.replace(/[^a-z0-9_-]+/gi,''); return '<li id="fn-'+s+'"><span class="footnote-label">['+s+']</span> '+renderInline(fn[id])+' <a class="footnote-backref" href="#fnref-'+s+'">\u21a9</a></li>'; }).join(''); return '<div class="footnotes"><hr><ol>'+items+'</ol></div>'; }
+  function isHr(l) { var t=l.trim(); return t==='---'||t==='***'||t==='___'; }
+  function isTableHeader(l,n) { return isTableRow(l)&&isTableSeparator(n||''); }
+  function isTableSeparator(l) { return /^(\|?\s*:?-+:?\s*)+\|?$/.test(l.trim()); }
+  function isTableRow(l) { return /\|/.test(l); }
+  function parseTableRow(l) { return l.trim().replace(/^\|/,'').replace(/\|$/,'').split('|').map(function(c){return c.trim();}); }
+  function renderTable(lines) { var h=parseTableRow(lines[0]),b=lines.slice(2).map(parseTableRow); return '<table class="md-table"><thead><tr>'+h.map(function(c){return '<th>'+renderInline(c)+'</th>';}).join('')+'</tr></thead><tbody>'+b.map(function(r){return '<tr>'+r.map(function(c){return '<td>'+renderInline(c)+'</td>';}).join('')+'</tr>';}).join('')+'</tbody></table>'; }
+  function parseCallout(lines,si) { var l=lines[si].trim(),m=l.match(/^>\s*\[!\s*([A-Z]+)\s*\]([+-])?\s*(.*)$/i),rt=m?m[1].toLowerCase():'note',ti=m?m[3]:'',meta=getCalloutMeta(rt),content=[],i=si+1; while(i<lines.length&&lines[i].trim().startsWith('>')) { content.push(lines[i].replace(/^>\s?/,'')); i++; } var body=content.map(function(x){return x.trim();}).filter(Boolean).map(function(x){return '<p>'+renderInline(x)+'</p>';}).join(''); var tt=ti||meta.label,th=tt?'<div class="callout-title"><span class="callout-icon">'+meta.icon+'</span><span>'+renderInline(tt)+'</span></div>':''; return {html:'<div class="callout callout-'+meta.type+'">'+th+'<div class="callout-body">'+body+'</div></div>',nextIndex:i-1}; }
+  function parseBlockquote(lines,si) { var content=[],i=si; while(i<lines.length&&lines[i].trim().startsWith('>')) { content.push(lines[i].replace(/^>\s?/,'')); i++; } return {html:'<blockquote><div class="md-quote">'+content.map(renderInline).join('<br>')+'</div></blockquote>',nextIndex:i-1}; }
+  function getCalloutMeta(rt) { var a={summary:'abstract',tldr:'abstract',hint:'tip',important:'tip',check:'success',done:'success',help:'question',faq:'question',caution:'warning',attention:'warning',fail:'failure',missing:'failure',error:'danger',cite:'quote'}; var t=a[rt]||rt||'note'; var m={note:{label:'Note',icon:iconNote()},abstract:{label:'Abstract',icon:iconAbstract()},info:{label:'Info',icon:iconInfo()},todo:{label:'Todo',icon:iconTodo()},tip:{label:'Tip',icon:iconTip()},success:{label:'Success',icon:iconSuccess()},question:{label:'Question',icon:iconQuestion()},warning:{label:'Warning',icon:iconWarning()},failure:{label:'Failure',icon:iconFailure()},danger:{label:'Danger',icon:iconDanger()},bug:{label:'Bug',icon:iconBug()},example:{label:'Example',icon:iconExample()},quote:{label:'Quote',icon:iconQuote()}}; var r=m[t]||m.note; return {type:t,label:r.label,icon:r.icon}; }
+  function iconNote(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h12l4 4v12H4z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 4v4h4" fill="none" stroke="currentColor" stroke-width="2"/></svg>';}
+  function iconAbstract(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';}
+  function iconInfo(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 10v7M12 7h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';}
+  function iconTodo(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 12l2.5 2.5L16 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';}
+  function iconTip(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a7 7 0 0 0-4 12c1 1 1.5 2 1.5 3h5c0-1 .5-2 1.5-3A7 7 0 0 0 12 3z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 21h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';}
+  function iconSuccess(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 12l2.5 2.5L16 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';}
+  function iconQuestion(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9.5 9.5a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M12 17h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';}
+  function iconWarning(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 16H3z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9v5M12 17h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';}
+  function iconFailure(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 9l6 6M15 9l-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';}
+  function iconDanger(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 9-9 9-9-9z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 8v6M12 17h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';}
+  function iconBug(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 9h12M6 15h12M12 6V3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';}
+  function iconExample(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12l-2 8H8z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 11v5a2 2 0 0 0 4 0v-5" fill="none" stroke="currentColor" stroke-width="2"/></svg>';}
+  function iconQuote(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h6v6H7zM11 11l-2 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M13 7h6v6h-6zM17 11l-2 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';}
+  function shouldUseCustomMarkdown(text) { var l=text.split(/\r?\n/); for(var i=0;i<l.length;i++){var ln=l[i].trim(); if(ln.startsWith('> [!'))return true; if(ln.startsWith('>'))return true; if(/^[-*]\s+\[[ xX]\]\s+/.test(ln))return true; if(/^`[^`]+`$/.test(ln))return true; if(ln.includes('==')&&/==[^=]+==/.test(ln))return true; if(ln.startsWith('---')||ln.startsWith('***')||ln.startsWith('___'))return true; if(ln.includes('|')&&isTableSeparator((l[i+1]||'').trim()))return true; if(ln.startsWith('[^')||ln.includes('[^'))return true; } return false; }
+
+  // -----------------------------------------------------------------------
+  // Mini canvas, file helpers
+  // -----------------------------------------------------------------------
+
+  function isCanvasFile(n){if(n&&n._isCanvas)return true;if(!n||typeof n.file!=='string')return false;return n.file.toLowerCase().endsWith('.canvas');}
+  function getCanvasData(n){if(n&&n._canvasData)return n._canvasData;if(!n||typeof n._fileText!=='string')return null;try{return JSON.parse(n._fileText.replace(/^\uFEFF/,'').trimStart());}catch(_){return null;}}
+  function isImageFile(n){if(n&&n._isImage)return true;if(!n||typeof n.file!=='string')return false;return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(n.file);}
+
+  function renderMiniCanvas(cd,w,h){var wr=document.createElement('div');wr.className='mini-canvas';var ns=Array.isArray(cd.nodes)?cd.nodes:[],es=Array.isArray(cd.edges)?cd.edges:[];if(ns.length===0)return wr;var mn=ns.map(function(n){var sz=getMiniNodeSize(n);return Object.assign({},n,{_miniWidth:sz.w,_miniHeight:sz.h});});var bounds=getMiniBounds(mn);var pad=24,vw=Math.max(1,bounds.maxX-bounds.minX),vh=Math.max(1,bounds.maxY-bounds.minY),sc=Math.min((w-pad)/vw,(h-pad)/vh),ox=-bounds.minX*sc+pad/2,oy=-bounds.minY*sc+pad/2;var svg=svgEl('svg');svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.setAttribute('width',String(w));svg.setAttribute('height',String(h));svg.classList.add('mini-canvas-svg');var nm=new Map();mn.forEach(function(n){nm.set(n.id,n);});es.forEach(function(e){var f=nm.get(e.fromNode),t=nm.get(e.toNode);if(!f||!t)return;var s1=getMiniAnchor(f,e.fromSide||'right'),e1=getMiniAnchor(t,e.toSide||'left'),p=svgEl('path'),s={x:s1.x*sc+ox,y:s1.y*sc+oy},ee={x:e1.x*sc+ox,y:e1.y*sc+oy},ddx=Math.max(20,Math.abs(ee.x-s.x)*0.4),ddy=Math.max(20,Math.abs(ee.y-s.y)*0.2);var c1={x:s.x+(e.fromSide==='left'?-ddx:e.fromSide==='right'?ddx:0),y:s.y+(e.fromSide==='top'?-ddy:e.fromSide==='bottom'?ddy:0)},c2={x:ee.x+(e.toSide==='left'?-ddx:e.toSide==='right'?ddx:0),y:ee.y+(e.toSide==='top'?-ddy:e.toSide==='bottom'?ddy:0)};p.setAttribute('d','M '+s.x+' '+s.y+' C '+c1.x+' '+c1.y+' '+c2.x+' '+c2.y+' '+ee.x+' '+ee.y);p.setAttribute('class','mini-edge');var mc=resolveMiniColor(e.color);if(mc)p.setAttribute('stroke',mc);svg.appendChild(p);});mn.forEach(function(n){var r=svgEl('rect'),rw=Math.max(14,(n._miniWidth||100)*sc),rh=Math.max(10,(n._miniHeight||40)*sc);r.setAttribute('x',String((n.x||0)*sc+ox));r.setAttribute('y',String((n.y||0)*sc+oy));r.setAttribute('rx','6');r.setAttribute('ry','6');r.setAttribute('width',String(rw));r.setAttribute('height',String(rh));r.setAttribute('class','mini-node color-'+(n.color||'0'));var mc=resolveMiniColor(n.color);if(mc){r.setAttribute('fill',mc);r.setAttribute('stroke',mc);}svg.appendChild(r);});wr.appendChild(svg);return wr;}
+  function getMiniNodeSize(n){return {w:clamp(n.width||120,80,160),h:clamp(n.height||44,32,72)};}
+  function getMiniBounds(ns){var mnX=Infinity,mnY=Infinity,mxX=-Infinity,mxY=-Infinity;ns.forEach(function(n){var x=n.x||0,y=n.y||0,w=n._miniWidth||200,h=n._miniHeight||80;mnX=Math.min(mnX,x);mnY=Math.min(mnY,y);mxX=Math.max(mxX,x+w);mxY=Math.max(mxY,y+h);});if(!Number.isFinite(mnX)){mnX=0;mnY=0;mxX=800;mxY=600;}return {minX:mnX,minY:mnY,maxX:mxX,maxY:mxY};}
+  function getMiniAnchor(n,s){var x=n.x||0,y=n.y||0,w=n._miniWidth||200,h=n._miniHeight||80;switch(s){case 'left':return {x:x,y:y+h/2};case 'right':return {x:x+w,y:y+h/2};case 'top':return {x:x+w/2,y:y};case 'bottom':return {x:x+w/2,y:y+h};default:return {x:x+w,y:y+h/2};}}
+  function resolveMiniColor(v){if(!v)return null;var r=String(v).trim();if(!r||r==='0')return null;if(PALETTE[r])return PALETTE[r];if(r.startsWith('#')||r.startsWith('rgb'))return r;return null;}
+  async function loadCanvasPreview(node,container,w,h){if(!node._fileUri||container.dataset.loaded==='true')return;container.dataset.loaded='true';try{var res=await fetch(node._fileUri);if(!res.ok)return;var text=await res.text();var data=JSON.parse(text.replace(/^\uFEFF/,'').trimStart());container.replaceWith(renderMiniCanvas(data,w,h));}catch(_){}}
+
+  // -----------------------------------------------------------------------
+  // Code highlighting
+  // -----------------------------------------------------------------------
+
+  function highlightCodeBlocks(container){if(!container)return;var blocks=container.querySelectorAll('pre code');for(var j=0;j<blocks.length;j++){var ce=blocks[j];if(ce.dataset.highlighted==='true')continue;var lang=getCodeLanguage(ce);ce.innerHTML=simpleHighlight(ce.textContent||'',lang);ce.dataset.highlighted='true';}}
+  function getCodeLanguage(ce){var m=(ce.className||'').match(/language-([a-z0-9_-]+)/i);return (m&&m[1])?m[1].toLowerCase():'';}
+  function simpleHighlight(code,lang){var kw=getKeywordsForLanguage(lang),pats=[{type:'comment',regex:/\/\/[^\n]*|\/\*[\s\S]*?\*\//g},{type:'string',regex:/`(?:\\.|[^`])*`|"(?:\\.|[^"])*"|'(?:\\.|[^'])*'/g},{type:'number',regex:/\b\d+(?:\.\d+)?\b/g}];if(kw.length>0)pats.push({type:'keyword',regex:new RegExp('\\b('+kw.join('|')+')\\b','g')});if(lang==='json'){pats.push({type:'literal',regex:/\b(true|false|null)\b/g});pats.push({type:'attr',regex:/"(?:\\.|[^"])*"(?=\s*:)/g});}var tokens=[],idx=0;while(idx<code.length){var next=null,nt='';for(var p=0;p<pats.length;p++){pats[p].regex.lastIndex=idx;var m=pats[p].regex.exec(code);if(m&&(!next||m.index<next.index)){next=m;nt=pats[p].type;}}if(!next){tokens.push(escapeHtml(code.slice(idx)));break;}if(next.index>idx)tokens.push(escapeHtml(code.slice(idx,next.index)));tokens.push(wrapToken(next[0],nt));idx=next.index+next[0].length;}return tokens.join('');}
+  function wrapToken(v,t){var tx=escapeHtml(v),cls={comment:'hljs-comment',string:'hljs-string',number:'hljs-number',keyword:'hljs-keyword',literal:'hljs-literal',attr:'hljs-attribute'};return cls[t]?'<span class="'+cls[t]+'">'+tx+'</span>':tx;}
+  function getKeywordsForLanguage(lang){switch(lang){case 'go':return ['break','case','chan','const','continue','default','defer','else','fallthrough','for','func','go','goto','if','import','interface','map','package','range','return','select','struct','switch','type','var'];case 'js':case 'javascript':case 'ts':case 'typescript':return ['break','case','catch','class','const','continue','debugger','default','delete','do','else','export','extends','finally','for','function','if','import','in','instanceof','let','new','return','super','switch','this','throw','try','typeof','var','void','while','with','yield'];case 'py':case 'python':return ['and','as','assert','break','class','continue','def','del','elif','else','except','False','finally','for','from','global','if','import','in','is','lambda','None','nonlocal','not','or','pass','raise','return','True','try','while','with','yield'];default:return [];}}
+
+  // -----------------------------------------------------------------------
+  // Utility
+  // -----------------------------------------------------------------------
+
+  function clamp(v,mn,mx){return Math.min(mx,Math.max(mn,v));}
+  function svgEl(tag){return document.createElementNS('http://www.w3.org/2000/svg',tag);}
+
+})();
