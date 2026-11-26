@@ -1,0 +1,33 @@
+name: Release VSIX
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Check release version
+        run: node -e 'if (process.env.GITHUB_REF_NAME !== "v" + require("./package.json").version) process.exit(1)'
+      - run: npm run build
+      - name: Package extension
+        run: npx --yes @vscode/vsce package --no-dependencies --allow-missing-repository --skip-license
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" ./*.vsix \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes 'Obsidian Canvas Viewer for VS Code. Download the VSIX asset, then run Extensions: Install from VSIX in VS Code to install it.'
