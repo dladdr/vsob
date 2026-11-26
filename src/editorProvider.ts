@@ -59,6 +59,10 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     webviewPanel.webview.onDidReceiveMessage(
       async (message: any) => {
         if (message.type === 'ready') {
+          await webviewPanel.webview.postMessage({
+            type: 'snappingChanged',
+            enabled: vscode.workspace.getConfiguration('obsidianCanvas').get<boolean>('snapping', true),
+          });
           updateWebview();
           return;
         }
@@ -86,8 +90,18 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
       updateWebview();
     });
 
+    const configSub = vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('obsidianCanvas.snapping')) {
+        void webviewPanel.webview.postMessage({
+          type: 'snappingChanged',
+          enabled: vscode.workspace.getConfiguration('obsidianCanvas').get<boolean>('snapping', true),
+        });
+      }
+    });
+
     webviewPanel.onDidDispose(() => {
       changeSub.dispose();
+      configSub.dispose();
     });
 
     // Set HTML last — the webview script sends a 'ready' message

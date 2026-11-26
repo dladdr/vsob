@@ -21,6 +21,8 @@
   const edgesEl    = /** @type {SVGSVGElement} */ (document.getElementById('edges'));
   const viewportEl = /** @type {HTMLElement} */ (document.getElementById('viewport'));
   const stageEl    = /** @type {HTMLElement} */ (document.getElementById('stage'));
+  const snapGuidesEl = document.getElementById('snap-guides');
+  var snappingEnabled = true;
 
   // @ts-ignore
   const vscodeApi = acquireVsCodeApi();
@@ -44,6 +46,19 @@
   // -----------------------------------------------------------------------
 
   var panX = 0, panY = 0, baseOffsetX = 0, baseOffsetY = 0, scale = 1;
+  var savedState = vscodeApi.getState() || {};
+  var savedViewport = savedState.viewport;
+  var hasViewport = savedViewport &&
+    ['panX', 'panY', 'baseOffsetX', 'baseOffsetY', 'scale'].every(function(key) {
+      return Number.isFinite(savedViewport[key]);
+    }) && savedViewport.scale > 0;
+  if (hasViewport) {
+    panX = savedViewport.panX;
+    panY = savedViewport.panY;
+    baseOffsetX = savedViewport.baseOffsetX;
+    baseOffsetY = savedViewport.baseOffsetY;
+    scale = savedViewport.scale;
+  }
   var isPanning = false;
   var panStart = { x: 0, y: 0, panX: 0, panY: 0 };
 
@@ -131,6 +146,11 @@
   window.addEventListener('message', function(event) {
     var message = event.data;
     if (!message) return;
+    if (message.type === 'snappingChanged') {
+      snappingEnabled = message.enabled;
+      clearSnapGuides();
+      return;
+    }
     // Paste response from extension host (for canvas mode cross-canvas paste)
     if (message.type === 'clipboardContent') {
       doPaste(message.text);
@@ -230,6 +250,11 @@
     if (mode === 'dragging') { onDragEnd(event); return; }
     if (mode === 'resizing') { onResizeEnd(event); return; }
     if (mode === 'connecting') { onConnectEnd(event); return; }
+  });
+
+  window.addEventListener('blur', function() {
+    if (mode === 'dragging') onDragEnd({ shiftKey: false });
+    clearSnapGuides();
   });
 
   viewportEl.addEventListener('wheel', function(event) {
@@ -1296,11 +1321,20 @@
     if (!dragState.moved && Math.abs(dx) + Math.abs(dy) < DRAG_THRESHOLD) return;
     dragState.moved = true;
 
+    dx = Math.round(dx);
+    dy = Math.round(dy);
+    var snapped = snappingEnabled
+      ? window.CanvasSnapping.snapMovement(canvasData.nodes, dragState.nodeStarts, dx, dy, scale)
+      : { dx: dx, dy: dy, guides: [] };
+    dx = snapped.dx;
+    dy = snapped.dy;
+    drawSnapGuides(snapped.guides);
+
     dragState.nodeStarts.forEach(function(start, id) {
       var node = findNode(id);
       if (!node) return;
-      node.x = Math.round(start.x + dx);
-      node.y = Math.round(start.y + dy);
+      node.x = start.x + dx;
+      node.y = start.y + dy;
       var el = nodeElMap.get(id);
       if (el) { el.style.left = node.x + 'px'; el.style.top = node.y + 'px'; }
       updateEdgesForNode(id);
@@ -1313,6 +1347,7 @@
   }
 
   function onDragEnd(event) {
+    clearSnapGuides();
     var wasMoved = dragState && dragState.moved;
     var clickedId = dragState ? dragState.clickedNodeId : null;
     mode = 'idle';
@@ -1322,6 +1357,35 @@
     } else if (clickedId && !event.shiftKey) {
       selectNode(clickedId);
     }
+  }
+
+  function clearSnapGuides() {
+    snapGuidesEl.innerHTML = '';
+  }
+
+  function drawSnapGuides(guides) {
+    clearSnapGuides();
+    var circles = new Set();
+    guides.forEach(function(guide) {
+      var points = guide.points.slice().sort(function(a, b) {
+        return guide.axis === 'x' ? a.y - b.y : a.x - b.x;
+      });
+      if (points.length < 2) return;
+      var first = points[0], last = points[points.length - 1];
+      var line = svgEl('line');
+      line.setAttribute('x1', String(first.x)); line.setAttribute('y1', String(first.y));
+      line.setAttribute('x2', String(last.x)); line.setAttribute('y2', String(last.y));
+      snapGuidesEl.appendChild(line);
+      points.forEach(function(p) {
+        var key = p.x + ':' + p.y;
+        if (circles.has(key)) return;
+        circles.add(key);
+        var circle = svgEl('circle');
+        circle.setAttribute('cx', String(p.x)); circle.setAttribute('cy', String(p.y));
+        circle.setAttribute('r', String(3 / scale));
+        snapGuidesEl.appendChild(circle);
+      });
+    });
   }
 
   // -----------------------------------------------------------------------
@@ -1729,6 +1793,7 @@
   // -----------------------------------------------------------------------
 
   function renderCanvas(model) {
+    clearSnapGuides();
     nodesEl.innerHTML = '';
     groupsEl.innerHTML = '';
     edgesEl.innerHTML = '';
@@ -1763,8 +1828,13 @@
     edgesEl.setAttribute('height', String(height));
     edgesEl.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
 
-    baseOffsetX = -bounds.minX + padding;
-    baseOffsetY = -bounds.minY + padding;
+    // Position the canvas only on first load. Document refreshes (including
+    // save/format updates) must not move the user's viewport as bounds change.
+    if (!hasViewport) {
+      baseOffsetX = -bounds.minX + padding;
+      baseOffsetY = -bounds.minY + padding;
+      hasViewport = true;
+    }
     applyTransform();
 
     for (var i = 0; i < nodes.length; i++) {
@@ -1792,6 +1862,9 @@
 
   function applyTransform() {
     stageEl.style.transform = 'translate(' + (baseOffsetX + panX) + 'px, ' + (baseOffsetY + panY) + 'px) scale(' + scale + ')';
+    vscodeApi.setState(Object.assign({}, savedState, {
+      viewport: { panX: panX, panY: panY, baseOffsetX: baseOffsetX, baseOffsetY: baseOffsetY, scale: scale },
+    }));
   }
 
   function getBounds(nodes) {
@@ -2266,7 +2339,7 @@
   function getMiniBounds(ns){var mnX=Infinity,mnY=Infinity,mxX=-Infinity,mxY=-Infinity;ns.forEach(function(n){var x=n.x||0,y=n.y||0,w=n._miniWidth||200,h=n._miniHeight||80;mnX=Math.min(mnX,x);mnY=Math.min(mnY,y);mxX=Math.max(mxX,x+w);mxY=Math.max(mxY,y+h);});if(!Number.isFinite(mnX)){mnX=0;mnY=0;mxX=800;mxY=600;}return {minX:mnX,minY:mnY,maxX:mxX,maxY:mxY};}
   function getMiniAnchor(n,s){var x=n.x||0,y=n.y||0,w=n._miniWidth||200,h=n._miniHeight||80;switch(s){case 'left':return {x:x,y:y+h/2};case 'right':return {x:x+w,y:y+h/2};case 'top':return {x:x+w/2,y:y};case 'bottom':return {x:x+w/2,y:y+h};default:return {x:x+w,y:y+h/2};}}
   function resolveMiniColor(v){if(!v)return null;var r=String(v).trim();if(!r||r==='0')return null;if(PALETTE[r])return PALETTE[r];if(r.startsWith('#')||r.startsWith('rgb'))return r;return null;}
-  async function loadCanvasPreview(node,container,w,h){if(!node._fileUri||container.dataset.loaded==='true')return;container.dataset.loaded='true';try{var res=await fetch(node._fileUri);if(!res.ok)return;var text=await res.text();var data=JSON.parse(text.replace(/^\uFEFF/,'').trimStart());container.replaceWith(renderMiniCanvas(data,w,h));}catch(_){}}
+  async function loadCanvasPreview(node,container,w,h){if(!node._fileUri||container.dataset.loaded==='true')return;container.dataset.loaded='true';try{var res=await fetch(node._fileUri);if(!res.ok)return;var text=await res.text();var data=JSON.parse(text.trim()||'{}');container.replaceWith(renderMiniCanvas(data,w,h));}catch(_){}}
 
   // -----------------------------------------------------------------------
   // Code highlighting

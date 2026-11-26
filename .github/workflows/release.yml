@@ -20,7 +20,7 @@ jobs:
       - run: npm ci
       - name: Check release version
         run: node -e 'if (process.env.GITHUB_REF_NAME !== "v" + require("./package.json").version) process.exit(1)'
-      - run: npm run build
+      - run: npm test
       - name: Package extension
         run: npx --yes @vscode/vsce package --no-dependencies --allow-missing-repository --skip-license
       - name: Publish GitHub release

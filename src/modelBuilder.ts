@@ -44,7 +44,7 @@ export async function buildModel(
   let data: CanvasData;
 
   try {
-    data = JSON.parse(raw) as CanvasData;
+    data = JSON.parse(raw.trim() || '{}') as CanvasData;
   } catch {
     return { error: 'Invalid JSON', raw };
   }
@@ -114,8 +114,8 @@ async function enrichNode(
     if (lower.endsWith('.canvas')) {
       node._isCanvas = true;
       try {
-        const cleaned = text.replace(/^\uFEFF/, '').trimStart();
-        node._canvasData = JSON.parse(cleaned) as CanvasData;
+        const cleaned = text.trim();
+        node._canvasData = JSON.parse(cleaned || '{}') as CanvasData;
         node._fileText = cleaned;
       } catch {
         node._canvasError = 'Invalid canvas';

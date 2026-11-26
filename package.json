@@ -2,7 +2,7 @@
   "name": "obsidian-canvas-viewer",
   "displayName": "Obsidian Canvas Viewer",
   "description": "Read-only viewer for Obsidian .canvas files in VS Code.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "vsob",
   "license": "MIT",
   "engines": {
@@ -43,12 +43,28 @@
         "priority": "default"
       }
     ],
-    "commands": []
+    "commands": [
+      {
+        "command": "obsidianCanvas.toggleSnapping",
+        "title": "Obsidian Canvas: Toggle Snapping"
+      }
+    ],
+    "configuration": {
+      "title": "Obsidian Canvas",
+      "properties": {
+        "obsidianCanvas.snapping": {
+          "type": "boolean",
+          "default": true,
+          "description": "Snap dragged canvas items to other items' edges and centers."
+        }
+      }
+    }
   },
   "scripts": {
     "build": "tsc",
     "watch": "tsc -w",
     "lint": "tsc --noEmit",
+    "test": "npm run build && node --test tests/*.test.cjs",
     "package": "vsce package"
   },
   "devDependencies": {

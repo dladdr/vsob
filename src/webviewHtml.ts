@@ -16,6 +16,9 @@ export function getWebviewHtml(
     vscode.Uri.joinPath(extensionUri, 'media', 'main.css'),
   );
   const nonce = getNonce();
+  const snappingUri = webview.asWebviewUri(
+    vscode.Uri.joinPath(extensionUri, 'media', 'snapping.js'),
+  );
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -38,8 +41,10 @@ export function getWebviewHtml(
       <div id="groups"></div>
       <svg id="edges" aria-hidden="true"></svg>
       <div id="nodes"></div>
+      <svg id="snap-guides" aria-hidden="true"></svg>
     </div>
   </div>
+  <script nonce="${nonce}" src="${snappingUri}"></script>
   <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;
