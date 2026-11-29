@@ -35,7 +35,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('obsidianCanvas.toggleLabels', () => toggle('showLabels', true)),
     vscode.commands.registerCommand('obsidianCanvas.exportPNG', () => provider.dispatchCommand('export')),
     vscode.commands.registerCommand('obsidianCanvas.jumpToGroup', () => provider.dispatchCommand('jumpToGroup')),
-    vscode.commands.registerCommand('obsidianCanvas.openSettings', () => vscode.commands.executeCommand('workbench.action.openSettings', '@ext:vsob.obsidian-canvas')),
+    vscode.commands.registerCommand('obsidianCanvas.openSettings', () => vscode.commands.executeCommand('workbench.action.openSettings', '@ext:dladdr.vsob')),
 
     vscode.commands.registerCommand('obsidianCanvas.toggleSnapping', async () => {
       await toggle('snapping', true);

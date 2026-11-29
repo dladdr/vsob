@@ -42,7 +42,7 @@
 
 Run **Obsidian Canvas: Create Canvas** to create a canvas, or start with an empty `ideas.canvas` file. Changes update the underlying JSON document; use **Save** (`Ctrl+S` / `Cmd+S`) to write them to disk. Your canvas position and zoom stay put.
 
-**Upgrading from Obsidian Canvas Viewer?** The extension ID changed from `vsob.obsidian-canvas-viewer` to `vsob.obsidian-canvas`. Uninstall the earlier extension before installing the renamed package to avoid registering two canvas editors.
+**Upgrading from an earlier release?** Starting with 1.0.2, the extension ID is `dladdr.vsob`. Uninstall `vsob.obsidian-canvas` or `vsob.obsidian-canvas-viewer` before installing it to avoid registering two canvas editors. Your `.canvas` files and `obsidianCanvas` settings still work.
 
 ## Examples
 
@@ -162,7 +162,7 @@ The build bundles the PDF renderer, its worker/fonts, and the YAML parser for of
 
 GitHub Actions runs the suite on pushes and pull requests. A `v*` tag matching the package version runs the full suite before publishing a GitHub release and its VSIX.
 
-Package: `obsidian-canvas` · Extension ID: `vsob.obsidian-canvas`.
+Package: `vsob` · Publisher: `dladdr` · Extension ID: `dladdr.vsob`.
 
 ## License
 

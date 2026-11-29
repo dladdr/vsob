@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.2
+
+- Rename the package to `vsob` and publisher to `dladdr`, giving the extension ID `dladdr.vsob`.
+- Keep the display name **Obsidian Canvas**, package logo and Obsidian-only canvas tab icon.
+- Update settings navigation and packaged-runtime checks for the new identity.
+- When upgrading, uninstall the previous extension ID before installing this version; canvas files and settings remain compatible.
+
 ## 1.0.1
 
 - Add PDF, audio/video, web, Bases and nested-canvas previews, embedded-note editing, wikilinks and transclusions.

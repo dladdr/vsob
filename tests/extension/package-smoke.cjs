@@ -4,7 +4,8 @@ const path = require('node:path');
 const vscode = require('vscode');
 
 exports.run = async () => {
-  const extension = vscode.extensions.getExtension('vsob.obsidian-canvas');
+  const manifest = require(path.join(process.env.VSOB_PACKAGED_EXTENSION_PATH, 'package.json'));
+  const extension = vscode.extensions.getExtension(`${manifest.publisher}.${manifest.name}`);
   assert.ok(extension, 'packaged extension is discovered');
   await extension.activate();
   assert.equal(path.resolve(extension.extensionPath), path.resolve(process.env.VSOB_PACKAGED_EXTENSION_PATH));
