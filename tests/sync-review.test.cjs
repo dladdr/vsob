@@ -79,3 +79,34 @@ test('prototype-shaped extension keys remain ordinary own data', () => {
   assert.equal(result.data.constructor, 'user-data');
   assert.equal({}.remote, undefined);
 });
+
+
+test('remote prepends and middle insertions preserve their draw order during unrelated local edits', () => {
+  const base = { nodes: [card('a'), card('b')], edges: [] };
+  const local = structuredClone(base); local.nodes[0].text = 'local';
+  for (const ids of [['c', 'a', 'b'], ['a', 'c', 'b']]) {
+    const remote = { nodes: ids.map(id => card(id)), edges: [] };
+    const result = merge(base, local, remote);
+    assert.deepEqual(result.conflicts, []);
+    assert.deepEqual(result.data.nodes.map(n => n.id), ids);
+    assert.equal(result.data.nodes.find(n => n.id === 'a').text, 'local');
+  }
+});
+
+test('simultaneous insertions keep each side ordering constraints and are symmetric', () => {
+  const base = { nodes: [card('a'), card('b')], edges: [] };
+  const local = { nodes: [card('x'), card('a'), card('b')], edges: [] };
+  const remote = { nodes: [card('a'), card('y'), card('b')], edges: [] };
+  for (const [left, right] of [[local, remote], [remote, local]]) {
+    const result = merge(base, left, right);
+    assert.deepEqual(result.conflicts, []);
+    assert.deepEqual(result.data.nodes.map(n => n.id), ['x', 'a', 'y', 'b']);
+  }
+});
+
+test('incompatible concurrent insert placement and existing-item reorder require review', () => {
+  const base = { nodes: [card('a'), card('b')], edges: [] };
+  const local = { nodes: [card('b'), card('a')], edges: [] };
+  const remote = { nodes: [card('a'), card('c'), card('b')], edges: [] };
+  assert.ok(merge(base, local, remote).conflicts.includes('$.nodes.order'));
+});

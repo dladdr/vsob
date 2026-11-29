@@ -97,6 +97,9 @@ export interface EnrichedNode extends CanvasNode {
 }
 
 export interface CanvasModel {
+  /** Preview dependencies, kept out of the serializable canvas graph. */
+  dependencies?: string[];
+  watchRoots?: string[];
   data?: CanvasData & { nodes?: EnrichedNode[] };
   /** Untouched JSON values for lossless round trips of third-party properties. */
   sourceData?: CanvasData;

@@ -812,7 +812,7 @@
       "category": "Navigation and settings",
       "native_feature": "Cursor-relative zoom",
       "status": "Partial",
-      "implementation": "Ctrl/Cmd-wheel zoom works with a 0.25–2.5 clamp; no Space-wheel or zoom control buttons.",
+      "implementation": "Ctrl/Cmd-wheel zoom works with a 0.25\u20132.5 clamp; no Space-wheel or zoom control buttons.",
       "native_sources": [
         "H"
       ],
@@ -1036,7 +1036,7 @@
       "category": "Persistence and interoperability",
       "native_feature": "Six preset colors",
       "status": "Divergent",
-      "implementation": "Entries 1–6 exist, plus nonstandard 7/8 and RGB strings. Foreign apps need not understand our extra palette indices. Preset RGB equality is not required by the spec.",
+      "implementation": "Entries 1\u20136 exist, plus nonstandard 7/8 and RGB strings. Foreign apps need not understand our extra palette indices. Preset RGB equality is not required by the spec.",
       "native_sources": [
         "J"
       ],
@@ -1350,10 +1350,11 @@
     "baselineObservations": "docs/obsidian-canvas-probes.json",
     "featureCoverage": "docs/feature-coverage.md",
     "validation": {
-      "unitAndProviderTests": 53,
-      "browserTests": 64,
-      "realVSCodeHostChecks": 9,
+      "unitAndProviderTests": 70,
+      "browserTests": 79,
+      "realVSCodeHostChecks": 11,
       "isolatedPackagedRuntimeSmokeCheck": true
-    }
+    },
+    "independentReview": "docs/review-follow-up.md"
   }
 }

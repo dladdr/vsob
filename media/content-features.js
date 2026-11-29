@@ -90,6 +90,55 @@
           frame.src = node.url;
         }),
       );
+      bar.appendChild(
+        button("Copy URL", function () {
+          ctx.postMessage({ type: "clipboardCopy", text: node.url });
+        }),
+      );
+      var change = button("Change URL", function () {
+        if (ctx.app && ctx.app.isReadOnly()) return;
+        var dialog = interactive(element("dialog", "canvas-content-dialog"));
+        dialog.setAttribute("aria-label", "Change URL");
+        var title = element("h3", "", "Change URL"),
+          input = element("input");
+        input.type = "url";
+        input.value = node.url;
+        input.setAttribute("aria-label", "Web page URL");
+        var error = element("div", "canvas-content-notice");
+        dialog.append(
+          title,
+          input,
+          error,
+          button("Save URL", function () {
+            var url;
+            try {
+              url = new URL(input.value);
+              if (!["http:", "https:"].includes(url.protocol))
+                throw new Error();
+            } catch (_) {
+              error.textContent = "Enter an HTTP or HTTPS URL.";
+              return;
+            }
+            ctx.app.mutate(function (data) {
+              var target = data.nodes.find(function (n) {
+                return n.id === node.id;
+              });
+              if (target) target.url = url.href;
+            });
+            dialog.close();
+            dialog.remove();
+          }),
+          button("Cancel", function () {
+            dialog.close();
+            dialog.remove();
+          }),
+        );
+        document.body.appendChild(dialog);
+        dialog.showModal();
+        input.focus();
+      });
+      change.disabled = !!(ctx.app && ctx.app.isReadOnly());
+      bar.appendChild(change);
       web.append(bar, frame);
       return web;
     }
@@ -144,6 +193,7 @@
           ),
         );
       card.appendChild(preview);
+      addNarrowingActions(card, node, ctx);
       card.firstChild.appendChild(
         button("Edit note", function () {
           beginNoteEdit(card, node, ctx);
@@ -154,6 +204,83 @@
       return card;
     }
     return null;
+  }
+  function addNarrowingActions(card, node, ctx) {
+    var options = Array.isArray(node._subpathOptions)
+      ? node._subpathOptions
+      : [];
+    ["heading", "block"].forEach(function (type) {
+      var action = button("Narrow to " + type, function () {
+        if (!ctx.app || ctx.app.isReadOnly()) return;
+        var dialog = interactive(element("dialog", "canvas-content-dialog"));
+        dialog.setAttribute("aria-label", "Narrow to " + type);
+        dialog.appendChild(element("h3", "", "Narrow to " + type));
+        var select = element("select");
+        select.setAttribute(
+          "aria-label",
+          type === "heading" ? "Heading" : "Block",
+        );
+        options
+          .filter(function (option) {
+            return option.type === type;
+          })
+          .forEach(function (option) {
+            var el = element("option", "", option.label);
+            el.value = option.subpath;
+            select.appendChild(el);
+          });
+        if (
+          node.subpath &&
+          Array.from(select.options).some(function (option) {
+            return option.value === node.subpath;
+          })
+        )
+          select.value = node.subpath;
+        dialog.appendChild(select);
+        if (!select.options.length)
+          dialog.appendChild(
+            element(
+              "p",
+              "canvas-content-notice",
+              "No " + type + " references found in this note.",
+            ),
+          );
+        var apply = button("Apply reference", function () {
+          if (!select.value) return;
+          ctx.app.mutate(function (data) {
+            var target = data.nodes.find(function (n) {
+              return n.id === node.id;
+            });
+            if (target) target.subpath = select.value;
+          });
+          dialog.close();
+          dialog.remove();
+        });
+        apply.disabled = !select.options.length;
+        dialog.append(
+          apply,
+          button("Cancel", function () {
+            dialog.close();
+            dialog.remove();
+          }),
+        );
+        document.body.appendChild(dialog);
+        dialog.showModal();
+      });
+      action.disabled = !!(ctx.app && ctx.app.isReadOnly());
+      card.firstChild.appendChild(action);
+    });
+    var reset = button("Show entire note", function () {
+      if (!ctx.app || ctx.app.isReadOnly()) return;
+      ctx.app.mutate(function (data) {
+        var target = data.nodes.find(function (n) {
+          return n.id === node.id;
+        });
+        if (target) delete target.subpath;
+      });
+    });
+    reset.disabled = !!(ctx.app && ctx.app.isReadOnly());
+    card.firstChild.appendChild(reset);
   }
   var noteSessions = {};
   var notesLoaded = false;
@@ -493,7 +620,8 @@
       var option = element("option", "", view.name || "View " + (index + 1));
       option.value = index;
       select.appendChild(option);
-      if (view.name === data.activeView) select.value = index;
+      if (view.name === (node.subpath || "").replace(/^#/, ""))
+        select.value = index;
     });
     card.firstChild.appendChild(select);
     card.firstChild.appendChild(
@@ -509,6 +637,17 @@
         });
       }),
     );
+    var unpin = button("Show default view", function () {
+      if (!ctx.app || ctx.app.isReadOnly()) return;
+      ctx.app.mutate(function (canvas) {
+        var target = canvas.nodes.find(function (item) {
+          return item.id === node.id;
+        });
+        if (target) delete target.subpath;
+      });
+    });
+    unpin.disabled = !!(ctx.app && ctx.app.isReadOnly());
+    card.firstChild.appendChild(unpin);
     var search = interactive(element("input", "canvas-base-search"));
     search.placeholder = "Search results";
     search.setAttribute("aria-label", "Search base results");
@@ -573,7 +712,7 @@
         body.appendChild(table);
       } else {
         body.className = "canvas-base-results canvas-base-" + view.type;
-        var groups = {};
+        var groups = Object.create(null);
         rows.forEach(function (row) {
           var key = view.groupBy
             ? String(
@@ -656,6 +795,7 @@
       "_subpathEnd",
       "_subpathFound",
       "_subpathStart",
+      "_subpathOptions",
     ],
   };
 })();

@@ -11,6 +11,7 @@ async function harness(initial, options = {}) {
   let text = JSON.stringify(initial);
   let receive, change, dispose, willSave, flushDraft;
   const messages = [];
+  const watcherCallbacks = [];
   const uri = { fsPath: '/workspace/test.canvas', toString: () => 'file:///workspace/test.canvas' };
   const document = { uri, version: 1, getText: () => text, get lineCount() { return text.split('\n').length; } };
   function external(data) {
@@ -20,10 +21,14 @@ async function harness(initial, options = {}) {
   }
   const vscode = {
     Uri: { file: p => ({ fsPath: p }), joinPath: (u, ...p) => ({ fsPath: path.join(u.fsPath, ...p) }) },
+    RelativePattern: class {},
     Range: class { constructor(...args) { this.args = args; } },
     WorkspaceEdit: class { replace(_uri, _range, content) { this.content = content; } },
     workspace: {
       workspaceFolders: [],
+      createFileSystemWatcher: () => ({
+        onDidChange: fn => watcherCallbacks.push(fn), onDidCreate() {}, onDidDelete() {}, dispose() {},
+      }),
       getConfiguration: () => ({ get: (_name, fallback) => fallback }),
       onDidChangeTextDocument: callback => { change = callback; return { dispose() {} }; },
       onDidChangeConfiguration: () => ({ dispose() {} }),
@@ -48,6 +53,7 @@ async function harness(initial, options = {}) {
       require(name) {
         if (name === 'vscode') return vscode;
         if (name === './webviewHtml') return { getWebviewHtml: () => '<html></html>' };
+        if (name === './modelBuilder' && options.previewDependencies) return { buildModel: async () => ({ data: initial, sourceData: initial, ...options.previewDependencies }), canvasValidationError: () => undefined };
         if (name === './modelBuilder' && options.delayedModels) {
           const actual = load(path.join(root, 'out/modelBuilder.js'));
           return { ...actual, async buildModel(snapshot, webview) {
@@ -63,7 +69,9 @@ async function harness(initial, options = {}) {
     return module.exports;
   }
   const { ObsidianCanvasEditorProvider } = load(path.join(root, 'out/editorProvider.js'));
-  await new ObsidianCanvasEditorProvider({ extensionUri: { fsPath: root } }).resolveCustomTextEditor(document, {
+  const provider = new ObsidianCanvasEditorProvider({ extensionUri: { fsPath: root } });
+  await provider.resolveCustomTextEditor(document, {
+    active: true,
     webview: { onDidReceiveMessage: cb => { receive = cb; }, postMessage: async m => {
       messages.push(m);
       if (m.type === 'flushRequest') {
@@ -90,7 +98,7 @@ async function harness(initial, options = {}) {
     willSave({ document, waitUntil: promise => waits.push(promise) });
     await Promise.all(waits);
   }
-  return { document, messages, external, ready, send, receive, until, participantSave, dispose: () => dispose(), data: () => JSON.parse(text) };
+  return { provider, fileChanged: name => watcherCallbacks.forEach(fn => fn({fsPath:name,toString:()=>`file://${name}`})), document, messages, external, ready, send, receive, until, participantSave, dispose: () => dispose(), data: () => JSON.parse(text) };
 }
 
 test('provider merges a stale-base independent edit and delivers immediate undo and redo', async () => {
@@ -164,4 +172,31 @@ test('save participant waits for active draft flush and its workspace edit', asy
   await h.participantSave(draft);
   assert.deepEqual(h.data(), draft, 'the data is applied before the save participant completes');
   assert.equal(h.messages.find(m => m.requestId === 900).type, 'saved');
+});
+
+
+test('provider refreshes transcluded media and vault query dependencies on disk changes', async () => {
+  const h = await harness({ nodes: [card('a')], edges: [] }, {
+    previewDependencies: { dependencies: ['/workspace/embedded.md', '/workspace/bg.png'], watchRoots: ['/vault'] },
+  });
+  await h.ready();
+  for (const filename of ['/workspace/embedded.md', '/workspace/bg.png', '/vault/new-note.md']) {
+    const before = h.messages.filter(m => m.type === 'render').length;
+    h.fileChanged(filename);
+    await h.until(() => h.messages.filter(m => m.type === 'render').length > before);
+  }
+  const before = h.messages.length;
+  h.fileChanged('/vault-other/unrelated.md');
+  await tick();
+  assert.equal(h.messages.length, before, 'directory boundary prevents unrelated query refresh');
+});
+
+test('provider routes command palette actions to the focused canvas and forgets disposed panels', async () => {
+  const h = await harness({ nodes: [], edges: [] });
+  assert.equal(h.provider.activeResource(), h.document.uri);
+  await h.provider.dispatchCommand('export');
+  await h.provider.dispatchCommand('jumpToGroup');
+  assert.deepEqual(h.messages.filter(m => m.type === 'canvasCommand').map(m => m.command), ['export', 'jumpToGroup']);
+  h.dispose();
+  assert.equal(h.provider.activeResource(), undefined);
 });

@@ -4,18 +4,31 @@ import { CanvasData, WebviewToExtensionMessage } from './types';
 import { buildModel, canvasValidationError } from './modelBuilder';
 import { getWebviewHtml } from './webviewHtml';
 import { sliceSubpath } from './contentModel';
-import { canvasSettings, workspaceAction, editEmbeddedFile, updateCanvasSettings } from './workspaceFeatures';
+import { canvasSettings, workspaceAction, editEmbeddedFile, updateCanvasSettings, referenceRoot } from './workspaceFeatures';
 
 export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProvider {
   public static readonly viewType = 'obsidian.canvas';
 
+  private readonly panels = new Map<vscode.WebviewPanel, vscode.Uri>();
+
   constructor(private readonly context: vscode.ExtensionContext) {}
+
+  public activeResource(): vscode.Uri | undefined {
+    return [...this.panels].find(([panel]) => panel.active)?.[1];
+  }
+
+  public async dispatchCommand(command: 'export' | 'jumpToGroup'): Promise<void> {
+    const panel = [...this.panels.keys()].find(panel => panel.active);
+    if (!panel) { void vscode.window.showInformationMessage('Open and focus a canvas first.'); return; }
+    await panel.webview.postMessage({ type: 'canvasCommand', command });
+  }
 
   public async resolveCustomTextEditor(
     document: vscode.TextDocument,
     webviewPanel: vscode.WebviewPanel,
     _token: vscode.CancellationToken,
   ): Promise<void> {
+    this.panels.set(webviewPanel, document.uri);
     const sync = require('../media/canvas-sync.js') as { merge(base: CanvasData, local: CanvasData, remote: CanvasData): { data: CanvasData; conflicts: string[] } };
     const snapshots = new Map<number, CanvasData>();
     let disposed = false;
@@ -26,6 +39,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     const flushWaiters = new Map<number, () => void>();
     const referencedPaths = new Set<string>();
     const referencedBasenames = new Set<string>();
+    const watchRoots = new Set<string>();
 
     const updateWebview = async (type = 'render', requestId?: number, reason?: string): Promise<void> => {
       const sequence = ++renderSequence;
@@ -38,7 +52,9 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
       if (document.version !== version) { if (type !== 'render') await updateWebview(type, requestId, reason); return; }
       if (type === 'render' && sequence !== renderSequence) return;
       if (model.data) {
-        referencedPaths.clear(); referencedBasenames.clear();
+        referencedPaths.clear(); referencedBasenames.clear(); watchRoots.clear();
+        for (const dependency of model.dependencies || []) referencedPaths.add(dependency);
+        for (const root of model.watchRoots || []) watchRoots.add(root);
         for (const node of model.data.nodes || []) {
           if (typeof node._filePath === 'string') referencedPaths.add(node._filePath);
           if (Array.isArray(node._debugSearch)) for (const candidate of node._debugSearch) referencedPaths.add(candidate);
@@ -89,6 +105,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
         vscode.Uri.joinPath(this.context.extensionUri, 'media'),
         baseDirUri,
         ...workspaceRoots,
+        vscode.Uri.file(referenceRoot(document)),
       ],
     };
 
@@ -124,7 +141,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
           await webviewPanel.webview.postMessage({ type: 'settingsChanged', settings: canvasSettings(document.uri) });
           await webviewPanel.webview.postMessage({
             type: 'snappingChanged',
-            enabled: vscode.workspace.getConfiguration('obsidianCanvas').get<boolean>('snapping', true),
+            enabled: vscode.workspace.getConfiguration('obsidianCanvas', document.uri).get<boolean>('snapping', true),
           });
           updateWebview();
           return;
@@ -164,27 +181,42 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
       void webviewPanel.webview.postMessage({ type: 'flushRequest', requestId });
       event.waitUntil(flushed.then(() => saveQueue).then(() => []));
     });
-    const watchers = vscode.workspace.createFileSystemWatcher ? [baseDirUri, ...workspaceRoots].map((root) => {
+    const createWatchers = () => vscode.workspace.createFileSystemWatcher ? [...new Map([baseDirUri, ...workspaceRoots, vscode.Uri.file(referenceRoot(document))].map(root => [root.fsPath, root])).values()].map((root) => {
       const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**/*'));
-      const refresh = (uri: vscode.Uri): void => { if (referencedPaths.has(uri.fsPath) || referencedBasenames.has(path.basename(uri.fsPath))) void updateWebview(); };
+      const refresh = (uri: vscode.Uri): void => {
+        const inQueryRoot = [...watchRoots].some(root => {
+          const relative = path.relative(root, uri.fsPath);
+          return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
+        });
+        if (uri.toString() !== document.uri.toString() && (inQueryRoot || referencedPaths.has(uri.fsPath) || referencedBasenames.has(path.basename(uri.fsPath)))) void updateWebview();
+      };
       watcher.onDidChange(refresh); watcher.onDidCreate(refresh); watcher.onDidDelete(refresh);
       return watcher;
     }) : [];
+
+    let watchers = createWatchers();
 
     const configSub = vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('obsidianCanvas')) {
         void webviewPanel.webview.postMessage({ type: 'settingsChanged', settings: canvasSettings(document.uri) });
       }
+      if (e.affectsConfiguration('obsidianCanvas.vaultRoot')) {
+        webviewPanel.webview.options = { ...webviewPanel.webview.options, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'media'), baseDirUri, ...workspaceRoots, vscode.Uri.file(referenceRoot(document))] };
+        watchers.forEach(watcher => watcher.dispose());
+        watchers = createWatchers();
+        void updateWebview();
+      }
       if (e.affectsConfiguration('obsidianCanvas.snapping')) {
         void webviewPanel.webview.postMessage({
           type: 'snappingChanged',
-          enabled: vscode.workspace.getConfiguration('obsidianCanvas').get<boolean>('snapping', true),
+          enabled: vscode.workspace.getConfiguration('obsidianCanvas', document.uri).get<boolean>('snapping', true),
         });
       }
     });
 
     webviewPanel.onDidDispose(() => {
       disposed = true;
+      this.panels.delete(webviewPanel);
       changeSub.dispose();
       configSub.dispose();
       saveSub?.dispose();

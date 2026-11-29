@@ -45,6 +45,20 @@ exports.run = async function() {
   )));
   console.log('PASS: an empty .canvas opens using the registered custom editor');
 
+  for (const key of ['snapping', 'grid', 'readOnly', 'showLabels']) {
+    const scoped = () => vscode.workspace.getConfiguration('obsidianCanvas', uri);
+    await scoped().update(key, false, vscode.ConfigurationTarget.WorkspaceFolder);
+    await vscode.commands.executeCommand('obsidianCanvas.toggle' + ({snapping:'Snapping',grid:'Grid',readOnly:'ReadOnly',showLabels:'Labels'})[key]);
+    await eventually(() => scoped().get(key) === true);
+    assert.equal(scoped().inspect(key).workspaceFolderValue, true);
+    await scoped().update(key, undefined, vscode.ConfigurationTarget.WorkspaceFolder);
+  }
+  const commands = await vscode.commands.getCommands();
+  assert.ok(commands.includes('obsidianCanvas.exportPNG'));
+  assert.ok(commands.includes('obsidianCanvas.jumpToGroup'));
+  console.log('PASS: focused canvas toggles respect folder overrides and expose export/group commands');
+
+
   const document = await vscode.workspace.openTextDocument(uri);
   const data = { nodes: [{ id: 'saved', type: 'text', text: 'Saved through VS Code', x: 10, y: 20, width: 100, height: 100 }], edges: [] };
   const edit = new vscode.WorkspaceEdit();
@@ -137,5 +151,28 @@ exports.run = async function() {
   assert.equal(view.error, undefined);
   assert.ok(view.rows.some(row => row.path === notePath && row.values['formula.doubled'] === 6));
   console.log('PASS: actual workspace files and frontmatter produce filtered Bases rows and formula values');
+  const externalVault = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'canvas-vault-'));
+  try {
+    await fs.writeFile(path.join(externalVault, 'Note.md'), '# External note\n![[Shared]]');
+    await fs.writeFile(path.join(externalVault, 'Shared.md'), 'EXTERNAL VAULT CONTENT');
+    await fs.writeFile(path.join(process.env.VSOB_TEST_WORKSPACE, 'Shared.md'), 'WRONG WORKSPACE CONTENT');
+    await fs.writeFile(path.join(externalVault, 'External.base'), 'views:\n  - type: table\n    name: External\n');
+    await vscode.workspace.getConfiguration('obsidianCanvas', uri).update('vaultRoot', externalVault, vscode.ConfigurationTarget.WorkspaceFolder);
+    const externalModel = await buildModel({ uri, getText: () => JSON.stringify({ nodes: [
+      { ...fileNode, id: 'external-note', file: 'Note.md', subpath: undefined },
+      { ...fileNode, id: 'external-base', file: 'External.base', subpath: undefined },
+    ], edges: [] }) });
+    assert.match(externalModel.data.nodes[0]._fileHtml, /EXTERNAL VAULT CONTENT/);
+    assert.doesNotMatch(externalModel.data.nodes[0]._fileHtml, /WRONG WORKSPACE/);
+    const externalBase = externalModel.data.nodes[1]._baseData;
+    assert.equal(externalBase.error, undefined);
+    assert.ok(externalBase.views[0].rows.some(row => row.path === path.join(externalVault, 'Shared.md')));
+    assert.ok(externalModel.dependencies.includes(path.join(externalVault, 'Shared.md')));
+    assert.ok(externalModel.watchRoots.includes(externalVault));
+    console.log('PASS: configured external vault retains canvas scope for nested embeds and Bases queries');
+  } finally {
+    await vscode.workspace.getConfiguration('obsidianCanvas', uri).update('vaultRoot', undefined, vscode.ConfigurationTarget.WorkspaceFolder);
+    await fs.rm(externalVault, { recursive: true, force: true });
+  }
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 };

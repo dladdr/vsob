@@ -1,24 +1,27 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { ObsidianCanvasEditorProvider } from './editorProvider';
+import { referenceRoot } from './workspaceFeatures';
 
 export function activate(context: vscode.ExtensionContext): void {
   const provider = new ObsidianCanvasEditorProvider(context);
 
   const toggle = async (key: string, fallback: boolean): Promise<void> => {
-    const config = vscode.workspace.getConfiguration('obsidianCanvas');
+    const resource = provider.activeResource() || vscode.window.activeTextEditor?.document.uri;
+    const config = vscode.workspace.getConfiguration('obsidianCanvas', resource);
     const scope = config.inspect<boolean>(key);
-    await config.update(key, !config.get(key, fallback), scope?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global);
+    await config.update(key, !config.get(key, fallback), scope?.workspaceFolderValue !== undefined ? vscode.ConfigurationTarget.WorkspaceFolder : scope?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global);
   };
   context.subscriptions.push(
     vscode.commands.registerCommand('obsidianCanvas.createCanvas', async (resource?: vscode.Uri) => {
-      let directory = vscode.workspace.workspaceFolders?.[0]?.uri;
+      const active = provider.activeResource() || vscode.window.activeTextEditor?.document.uri;
+      let directory = active ? vscode.Uri.file(path.dirname(active.fsPath)) : vscode.workspace.workspaceFolders?.[0]?.uri;
       if (resource?.scheme === 'file') {
         try { directory = (await vscode.workspace.fs.stat(resource)).type === vscode.FileType.Directory ? resource : vscode.Uri.file(path.dirname(resource.fsPath)); } catch { /* Default to workspace. */ }
       }
       if (!resource && directory) {
         const configured = vscode.workspace.getConfiguration('obsidianCanvas', directory).get<string>('newCanvasLocation', '');
-        if (configured) directory = vscode.Uri.file(path.resolve(directory.fsPath, configured));
+        if (configured) directory = vscode.Uri.file(path.resolve(active ? referenceRoot({ uri: active } as vscode.TextDocument) : directory.fsPath, configured));
       }
       const target = await vscode.window.showSaveDialog({ defaultUri: directory ? vscode.Uri.joinPath(directory, 'Untitled.canvas') : undefined, filters: { Canvas: ['canvas'] }, saveLabel: 'Create canvas' });
       if (!target) return;
@@ -30,15 +33,14 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('obsidianCanvas.toggleReadOnly', () => toggle('readOnly', false)),
     vscode.commands.registerCommand('obsidianCanvas.toggleGrid', () => toggle('grid', false)),
     vscode.commands.registerCommand('obsidianCanvas.toggleLabels', () => toggle('showLabels', true)),
+    vscode.commands.registerCommand('obsidianCanvas.exportPNG', () => provider.dispatchCommand('export')),
+    vscode.commands.registerCommand('obsidianCanvas.jumpToGroup', () => provider.dispatchCommand('jumpToGroup')),
     vscode.commands.registerCommand('obsidianCanvas.openSettings', () => vscode.commands.executeCommand('workbench.action.openSettings', '@ext:vsob.obsidian-canvas')),
 
     vscode.commands.registerCommand('obsidianCanvas.toggleSnapping', async () => {
-      const config = vscode.workspace.getConfiguration('obsidianCanvas');
-      const enabled = !config.get<boolean>('snapping', true);
-      const scope = config.inspect<boolean>('snapping');
-      const target = scope?.workspaceValue !== undefined
-        ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
-      await config.update('snapping', enabled, target);
+      await toggle('snapping', true);
+      const resource = provider.activeResource() || vscode.window.activeTextEditor?.document.uri;
+      const enabled = vscode.workspace.getConfiguration('obsidianCanvas', resource).get<boolean>('snapping', true);
       vscode.window.setStatusBarMessage(`Canvas snapping ${enabled ? 'enabled' : 'disabled'}`, 2500);
     }),
     vscode.window.registerCustomEditorProvider(

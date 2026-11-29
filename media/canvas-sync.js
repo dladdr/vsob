@@ -49,7 +49,34 @@
             rm.has(v.id) ? rm.get(v.id) : missing, path + '[' + v.id + ']');
           if (value !== missing) out.push(value);
         });
-        return out;
+        // Preserve new items' positions as well as existing items' draw order.
+        // Concatenating the sides would move every remote prepend/insert to the top.
+        var byId = new Map(out.map(function(v) { return [v.id, v]; }));
+        var successors = new Map(out.map(function(v) { return [v.id, new Set()]; }));
+        var indegree = new Map(out.map(function(v) { return [v.id, 0]; }));
+        function constrain(before, after) {
+          if (before === after || !byId.has(before) || !byId.has(after) || successors.get(before).has(after)) return;
+          successors.get(before).add(after);
+          indegree.set(after, indegree.get(after) + 1);
+        }
+        var spine = order.filter(function(v) { return bm.has(v.id) && byId.has(v.id); });
+        var spineSeen = new Set();
+        spine = spine.filter(function(v) { if (spineSeen.has(v.id)) return false; spineSeen.add(v.id); return true; });
+        for (var i = 1; i < spine.length; i++) constrain(spine[i - 1].id, spine[i].id);
+        [l, r].forEach(function(side) {
+          var surviving = side.filter(function(v) { return byId.has(v.id); });
+          for (var i = 1; i < surviving.length; i++) {
+            if (!bm.has(surviving[i - 1].id) || !bm.has(surviving[i].id)) constrain(surviving[i - 1].id, surviving[i].id);
+          }
+        });
+        var sorted = [], emitted = new Set();
+        while (sorted.length < out.length) {
+          var next = out.find(function(v) { return !emitted.has(v.id) && indegree.get(v.id) === 0; });
+          if (!next) { conflicts.push(path + '.order'); return out; }
+          emitted.add(next.id); sorted.push(next);
+          successors.get(next.id).forEach(function(id) { indegree.set(id, indegree.get(id) - 1); });
+        }
+        return sorted;
       }
       conflicts.push(path);
       return l; // Keep the recoverable draft; callers must not save conflicted results.

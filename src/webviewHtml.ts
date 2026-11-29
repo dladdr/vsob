@@ -27,6 +27,7 @@ export function getWebviewHtml(
       .asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", name))
       .toString();
   const contentConfig = JSON.stringify({
+    logoUri: resource("canvas-icon.png"),
     pdfModuleUri: resource("vendor/pdfjs/pdf.mjs"),
     pdfWorkerUri: resource("vendor/pdfjs/pdf.worker.mjs"),
     pdfAssetsUri: resource("vendor/pdfjs") + "/",

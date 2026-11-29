@@ -66,7 +66,7 @@ Keep checklists, tables, callouts, links, and code beside your ideas. Text cards
 
 ### Files, images, and nested canvases
 
-View a Markdown note, an image, and a miniature of another canvas in the same workspace. Ctrl-click a Markdown or nested-canvas preview to open its source. Ctrl-click a link to open it in your browser; embedded website previews and Obsidian `.base` previews are not supported.
+View a Markdown note, an image, and a miniature of another canvas in the same workspace. Ctrl-click a Markdown or nested-canvas preview to open its source. Ctrl/Cmd-click a link to open it in your browser. Web cards provide interactive previews, while `.base` cards show vault query results.
 
 ![A Markdown file, the project logo as an image, and a nested canvas preview connected inside a group](docs/images/files.png)
 
@@ -100,11 +100,11 @@ Open the [feature tour canvas](test-workspace/parity-demo.canvas) to try a note 
 
 Use **Add files**, **Import folder**, or a file drop to bring notes and media into a canvas. **Add web page** creates a web card. Select a text card and choose **Convert to note** to create a Markdown file; **Replace file** changes an existing file reference. Select a group and use **Group background** to choose an image, its cover/ratio/repeat style, or remove it.
 
-Referenced notes have an **Edit note** action. Saving a section preserves the surrounding file; conflicting note changes retain your draft. Wikilinks and note/image/media embeds resolve within the configured vault. PDF cards have page controls. Bases cards provide view selection, search and **Pin view**; unsupported expressions produce an explicit error.
+Referenced notes have an **Edit note** action. Saving a section preserves the surrounding file; conflicting note changes retain your draft. Wikilinks and note/image/media embeds resolve within the configured vault. PDF cards have page controls. Use **Narrow to heading** or **Narrow to block** to choose a section, and **Show entire note** to reset it. Bases cards provide view selection, search, **Pin view** and **Show default view**; unsupported expressions produce an explicit error.
 
 The canvas controls provide layouts, custom colors, group creation, auto-size, connection endpoint editing, fit/reset zoom, group navigation, settings, help and PNG export. **Settings** includes read-only mode, object/grid snapping, label visibility, wheel behavior, duplicate-drag modifiers, content zoom threshold and file locations. VS Code settings also expose the vault root used to resolve references.
 
-Media playback depends on the codecs supported by your VS Code runtime. Some websites refuse embedding; use the web card's header to open them externally. Folder import is limited to 2,000 files; individual dropped files and PNG exports are limited to 100 MB. Large PNG dimensions have an additional pixel limit, shown before export. Remote web-page pixels are not included in PNG exports.
+Media playback depends on the codecs supported by your VS Code runtime. Some websites refuse embedding; use the web card's header to open them externally. Web cards also provide **Copy URL**, **Change URL** and **Reload**. Folder import is limited to 2,000 files; individual dropped files and PNG exports are limited to 100 MB. Large PNG dimensions have an additional pixel limit, shown before export. Remote web-page pixels are not included in PNG exports.
 
 ## Controls
 
@@ -112,7 +112,7 @@ Media playback depends on the codecs supported by your VS Code runtime. Some web
 | --- | --- |
 | Create a card | Double-click an empty area |
 | Edit text | Double-click a text card |
-| Finish editing | Click outside, or `Ctrl+Enter` / `Cmd+Enter` |
+| Finish editing | Click outside, `Escape`, or `Ctrl+Enter` / `Cmd+Enter` |
 | Move a card | Drag the card |
 | Move a group with its cards | Drag the group border or label |
 | Create a group | Right-click **Add group**, select cards then **Group**, or use **Draw group** |
@@ -134,7 +134,8 @@ Media playback depends on the codecs supported by your VS Code runtime. Some web
 | Pan | Scroll/trackpad, middle/right drag, or `Space`-drag; `Shift`-wheel pans horizontally |
 | Zoom | `Ctrl`/`Cmd`/`Space` + scroll, or zoom buttons |
 | Fit canvas / selection | `Shift+1` / `Shift+2` |
-| Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z`, or corresponding `Cmd` shortcuts |
+| Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z` or `Ctrl+Y`, or corresponding `Cmd` shortcuts |
+| Export / jump to group | **Obsidian Canvas: Export PNG** / **Jump to Group** in the Command Palette |
 | Save | `Ctrl+S` / `Cmd+S` |
 | Toggle snapping | **Obsidian Canvas: Toggle Snapping** in the Command Palette |
 

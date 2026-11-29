@@ -176,6 +176,7 @@ test("Bases pinned view, search and view switching render actual result values",
   await render(page, [
     file({
       file: "Books.base",
+      subpath: "#Reading",
       _mediaKind: "base",
       _baseData: {
         activeView: "Reading",
@@ -228,6 +229,15 @@ test("Bases pinned view, search and view switching render actual result values",
       page.evaluate(() => window.CanvasApp.getData().nodes[0].subpath),
     )
     .toBe("#All");
+  await page
+    .getByRole("button", { name: "Show default view", exact: true })
+    .click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.CanvasApp.getData().nodes[0].subpath),
+    )
+    .toBeUndefined();
+  await expect(page.locator(".canvas-base-views")).toHaveValue("0");
 });
 test("group image background uses the saved repeat style", async ({ page }) => {
   await render(page, [
@@ -364,17 +374,22 @@ test("PDF renderer loads a real local document, honors the page subpath and chan
           bytes[index + 3] > 250
         )
           count++;
-      return count;
+      // Sample inside the lower PDF page, below the separately rendered card title.
+      const mediaPixels = context.getImageData(80, 240, 420, 120).data;
+      const digest = await crypto.subtle.digest('SHA-256', mediaPixels);
+      return { white: count, mediaHash: Array.from(new Uint8Array(digest)).join(',') };
     }
     return {
       normal: await whitePixels(false),
       privacy: await whitePixels(true),
     };
   });
+  expect(exported.normal.white, "PDF page pixels are exported").toBeGreaterThan(5000);
   expect(
-    exported.normal - exported.privacy,
-    "PDF page pixels are exported and omitted by privacy mode",
+    exported.privacy.white,
+    "Text-only privacy preserves PDF media pixels",
   ).toBeGreaterThan(5000);
+  expect(exported.privacy.mediaHash, "Privacy preserves the actual PDF image pixels").toBe(exported.normal.mediaHash);
 });
 
 test("embedded note drafts survive incoming renders and reload without adopting an external baseline", async ({
@@ -536,4 +551,129 @@ test("embedded save acknowledgement updates the live rehydrated editor after its
   await page.getByRole("button", { name: "Edit note", exact: true }).click();
   await expect(page.locator(".canvas-note-editor")).toHaveValue("Saved note");
   await expect(page.locator(".canvas-note-editor")).toBeEnabled();
+});
+
+test("web card URL actions copy, validate and persist an edited address", async ({
+  page,
+}) => {
+  await page.route("https://example.com/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: "Original" }),
+  );
+  await page.route("https://new.example/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: "Changed" }),
+  );
+  await render(page, [
+    {
+      id: "web",
+      type: "link",
+      url: "https://example.com/",
+      x: 0,
+      y: 0,
+      width: 600,
+      height: 300,
+    },
+  ]);
+  await page.getByRole("button", { name: "Copy URL", exact: true }).click();
+  expect(
+    await page.evaluate(
+      () => window.bridgeMessages.find((m) => m.type === "clipboardCopy").text,
+    ),
+  ).toBe("https://example.com/");
+  await page.getByRole("button", { name: "Change URL", exact: true }).click();
+  await page
+    .getByRole("textbox", { name: "Web page URL" })
+    .fill("javascript:alert(1)");
+  await page.getByRole("button", { name: "Save URL", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Change URL" })).toContainText(
+    "HTTP or HTTPS",
+  );
+  expect(
+    await page.evaluate(() => window.CanvasApp.getData().nodes[0].url),
+  ).toBe("https://example.com/");
+  await page
+    .getByRole("textbox", { name: "Web page URL" })
+    .fill("https://new.example/changed");
+  await page.getByRole("button", { name: "Save URL", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator(".canvas-web-frame")).toHaveAttribute(
+    "src",
+    "https://new.example/changed",
+  );
+  expect(
+    await page.evaluate(() => window.CanvasApp.getData().nodes[0].url),
+  ).toBe("https://new.example/changed");
+});
+test("note narrowing actions select heading/block references and can restore the entire note", async ({
+  page,
+}) => {
+  await render(page, [
+    file({
+      _mediaKind: "markdown",
+      _fileText: "# Heading\nBody ^block",
+      _originalFileText: "# Heading\nBody ^block",
+      _fileHtml: "<h1>Heading</h1><p>Body</p>",
+      _subpathOptions: [
+        { type: "heading", label: "Heading", subpath: "#Heading" },
+        { type: "block", label: "block", subpath: "#^block" },
+      ],
+    }),
+  ]);
+  await page
+    .getByRole("button", { name: "Narrow to heading", exact: true })
+    .click();
+  await page
+    .getByRole("combobox", { name: "Heading", exact: true })
+    .selectOption("#Heading");
+  await page
+    .getByRole("button", { name: "Apply reference", exact: true })
+    .click();
+  expect(
+    await page.evaluate(() => window.CanvasApp.getData().nodes[0].subpath),
+  ).toBe("#Heading");
+  await page
+    .getByRole("button", { name: "Narrow to block", exact: true })
+    .click();
+  await page
+    .getByRole("combobox", { name: "Block", exact: true })
+    .selectOption("#^block");
+  await page
+    .getByRole("button", { name: "Apply reference", exact: true })
+    .click();
+  expect(
+    await page.evaluate(() => window.CanvasApp.getData().nodes[0].subpath),
+  ).toBe("#^block");
+  await page
+    .getByRole("button", { name: "Show entire note", exact: true })
+    .click();
+  expect(
+    await page.evaluate(() => window.CanvasApp.getData().nodes[0].subpath),
+  ).toBeUndefined();
+});
+test("kanban group values matching JavaScript prototype keys remain ordinary columns", async ({
+  page,
+}) => {
+  const names = ["constructor", "toString", "__proto__"];
+  await render(page, [
+    file({
+      file: "Board.base",
+      _mediaKind: "base",
+      _baseData: {
+        views: [
+          {
+            name: "Board",
+            type: "kanban",
+            groupBy: { property: "status" },
+            columns: [{ key: "file.name", name: "File" }],
+            rows: names.map((name, index) => ({
+              path: "/vault/" + index + ".md",
+              groupValue: name,
+              values: { "file.name": "Note " + index },
+            })),
+          },
+        ],
+      },
+    }),
+  ]);
+  await expect(page.locator(".canvas-base-column h4")).toHaveText(names);
+  await expect(page.locator(".canvas-base-item")).toHaveCount(3);
 });

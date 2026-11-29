@@ -560,7 +560,6 @@ body.is-panning:active { cursor: grabbing; }
 .node-selected {
   outline: 3px solid var(--purple);
   outline-offset: -1px;
-  z-index: 100 !important;
 }
 .node-selected[class*="color-"] {
   outline-color: var(--node-accent);

@@ -91,7 +91,7 @@ test('invalid nested canvases report a preview error without invalidating the pa
   assert.equal(model.data.nodes[0]._canvasData, undefined);
 });
 
-function loadUtils(existingPaths = [], matches = []) {
+function loadUtils(existingPaths = [], matches = [], configuration = () => "") {
   const exports = {};
   const searches = [];
   vm.runInNewContext(fs.readFileSync(path.join(root, 'out/utils.js'), 'utf8'), {
@@ -100,7 +100,7 @@ function loadUtils(existingPaths = [], matches = []) {
       if (name === 'fs') return { existsSync: candidate => existingPaths.includes(candidate) };
       if (name === 'vscode') return {
         Uri: { file: fsPath => ({ fsPath }) },
-        workspace: { findFiles: async (...args) => { searches.push(args); return matches.map(fsPath => ({ fsPath })); } },
+        workspace: { getConfiguration: (section, resource) => ({ get: () => configuration(section, resource) }), findFiles: async (...args) => { searches.push(args); return matches.map(fsPath => ({ fsPath })); } },
       };
       return require(name);
     },
@@ -131,4 +131,37 @@ test('AVIF files are treated as images with the correct MIME type', () => {
   const utils = loadUtils();
   assert.equal(utils.isImageFile('photo.AVIF'), true);
   assert.equal(utils.getImageMime('photo.avif'), 'image/avif');
+});
+
+
+test('folder-scoped vault roots resolve relative to the containing workspace in a multi-root workspace', async () => {
+  const requests = [];
+  const utils = loadUtils(['/first/notes/note.md', '/second/notes/note.md'], [], (section, resource) => {
+    requests.push([section, resource.fsPath]);
+    return resource.fsPath.startsWith('/second/') ? 'notes' : '';
+  });
+  const result = await utils.resolveFileUri('/second/canvases', 'note.md', [folder('/first'), folder('/second')]);
+  assert.equal(result.uri.fsPath, '/second/notes/note.md');
+  assert.deepEqual(requests, [['obsidianCanvas', '/second/canvases']]);
+});
+
+test('relative configured vault roots use the most specific containing workspace', async () => {
+  const utils = loadUtils(['/parent/notes/note.md', '/parent/project/notes/note.md'], [], () => 'notes');
+  const result = await utils.resolveFileUri('/parent/project/canvases', 'note.md', [folder('/parent'), folder('/parent/project')]);
+  assert.equal(result.uri.fsPath, '/parent/project/notes/note.md');
+});
+
+
+test('explicit vault roots never fall through to same-name files in another vault', async () => {
+  const utils = loadUtils(['/second/note.md', '/first/note.md'], ['/first/note.md'], () => '/configured');
+  const result = await utils.resolveFileUri('/second/canvases', 'note.md', [folder('/first'), folder('/second')]);
+  assert.equal(result.uri, null);
+  assert.deepEqual(Array.from(result.tried), ['/configured/note.md']);
+  assert.equal(utils.searches.length, 0);
+});
+
+test('nested external-vault links retain the originating canvas configuration scope', async () => {
+  const utils = loadUtils(['/external/Other.md', '/workspace/Other.md'], [], (section, resource) => resource.fsPath === '/workspace/board.canvas' ? '/external' : '');
+  const result = await utils.resolveFileUri('/external/notes', 'Other.md', [folder('/workspace')], { fsPath: '/workspace/board.canvas' });
+  assert.equal(result.uri.fsPath, '/external/Other.md');
 });
