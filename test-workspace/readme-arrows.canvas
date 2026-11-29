@@ -1,0 +1,95 @@
+{
+  "nodes": [
+    {
+      "id": "workflow",
+      "type": "group",
+      "label": "A project, from idea to delivery",
+      "x": -30,
+      "y": -45,
+      "width": 880,
+      "height": 435,
+      "color": "6"
+    },
+    {
+      "id": "discover",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 280,
+      "height": 115,
+      "text": "Discover\n\nCapture a question or a new idea.",
+      "color": "6"
+    },
+    {
+      "id": "design",
+      "type": "text",
+      "x": 520,
+      "y": 0,
+      "width": 280,
+      "height": 115,
+      "text": "Design\n\nCompare approaches and trade-offs.",
+      "color": "5"
+    },
+    {
+      "id": "build",
+      "type": "text",
+      "x": 0,
+      "y": 245,
+      "width": 280,
+      "height": 100,
+      "text": "Build\n\nTurn the plan into working code.",
+      "color": "4"
+    },
+    {
+      "id": "review",
+      "type": "text",
+      "x": 520,
+      "y": 245,
+      "width": 280,
+      "height": 100,
+      "text": "Review\n\nValidate, refine, and share.",
+      "color": "2"
+    }
+  ],
+  "edges": [
+    {
+      "id": "forward",
+      "fromNode": "discover",
+      "toNode": "design",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "explore",
+      "color": "6"
+    },
+    {
+      "id": "down",
+      "fromNode": "discover",
+      "toNode": "build",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "label": "implement",
+      "color": "4"
+    },
+    {
+      "id": "both",
+      "fromNode": "build",
+      "toNode": "review",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "feedback in both directions",
+      "fromEnd": "arrow",
+      "toEnd": "arrow",
+      "color": "2"
+    },
+    {
+      "id": "plain",
+      "fromNode": "design",
+      "toNode": "review",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "label": "related",
+      "toEnd": "none",
+      "color": "5"
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "nodes": [
+    {
+      "id": "notes",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 380,
+      "height": 400,
+      "text": "## Notes with structure\n\n- [x] Capture the idea\n- [x] Add supporting details\n- [ ] Decide what comes next\n\n> [!tip] Stay organized\n> Keep related notes together.\n\n| Item | State |\n| --- | --- |\n| Canvas | Ready |\n| Notes | Connected |"
+    },
+    {
+      "id": "code",
+      "type": "text",
+      "x": 470,
+      "y": 0,
+      "width": 380,
+      "height": 260,
+      "text": "## Code beside your notes\n\n---\n\n```ts\nconst idea = {\n  title: \"Obsidian Canvas\",\n  connected: true\n};\n```",
+      "color": "5"
+    },
+    {
+      "id": "style",
+      "type": "text",
+      "x": 470,
+      "y": 290,
+      "width": 380,
+      "height": 110,
+      "text": "**Bold ideas**, *small details*, and `inline code`.\n\n---\n\n[Open the project](https://github.com/dladdr/vsob)",
+      "color": "6"
+    }
+  ],
+  "edges": []
+}

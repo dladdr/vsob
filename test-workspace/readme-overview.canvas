@@ -1,0 +1,137 @@
+{
+  "nodes": [
+    {
+      "id": "capture",
+      "type": "group",
+      "label": "Capture ideas",
+      "x": 0,
+      "y": 0,
+      "width": 320,
+      "height": 510,
+      "color": "6"
+    },
+    {
+      "id": "connect",
+      "type": "group",
+      "label": "Connect the details",
+      "x": 420,
+      "y": 0,
+      "width": 320,
+      "height": 510,
+      "color": "5"
+    },
+    {
+      "id": "explore",
+      "type": "group",
+      "label": "Explore your notes",
+      "x": 840,
+      "y": 0,
+      "width": 320,
+      "height": 510,
+      "color": "4"
+    },
+    {
+      "id": "idea",
+      "type": "text",
+      "x": 24,
+      "y": 48,
+      "width": 272,
+      "height": 145,
+      "text": "Start with an idea\n\nTurn scattered notes into a map you can move, connect, and explore.",
+      "color": "6"
+    },
+    {
+      "id": "plan",
+      "type": "text",
+      "x": 24,
+      "y": 300,
+      "width": 272,
+      "height": 150,
+      "text": "## Make a plan\n\n- [x] Collect the context\n- [x] Connect related ideas\n- [ ] Choose the next step"
+    },
+    {
+      "id": "details",
+      "type": "text",
+      "x": 444,
+      "y": 48,
+      "width": 272,
+      "height": 175,
+      "text": "> [!tip] Keep the context\n> Use notes, lists, and code to explain how ideas fit together."
+    },
+    {
+      "id": "code",
+      "type": "text",
+      "x": 444,
+      "y": 300,
+      "width": 272,
+      "height": 165,
+      "text": "### Code stays close\n\n---\n\n```js\nconst connected = true;\n```",
+      "color": "5"
+    },
+    {
+      "id": "notes",
+      "type": "file",
+      "x": 864,
+      "y": 48,
+      "width": 272,
+      "height": 270,
+      "file": "readme-note.md"
+    },
+    {
+      "id": "nested",
+      "type": "file",
+      "x": 864,
+      "y": 360,
+      "width": 272,
+      "height": 125,
+      "file": "basic.canvas"
+    }
+  ],
+  "edges": [
+    {
+      "id": "context",
+      "fromNode": "idea",
+      "toNode": "details",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "context",
+      "color": "6"
+    },
+    {
+      "id": "next",
+      "fromNode": "idea",
+      "toNode": "plan",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "label": "next step"
+    },
+    {
+      "id": "refs",
+      "fromNode": "details",
+      "toNode": "notes",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "references",
+      "color": "4"
+    },
+    {
+      "id": "impl",
+      "fromNode": "plan",
+      "toNode": "code",
+      "fromSide": "right",
+      "toSide": "left",
+      "label": "implement",
+      "color": "5",
+      "fromEnd": "arrow",
+      "toEnd": "arrow"
+    },
+    {
+      "id": "drill",
+      "fromNode": "notes",
+      "toNode": "nested",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "label": "drill down"
+    }
+  ]
+}

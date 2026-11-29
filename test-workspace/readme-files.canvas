@@ -1,0 +1,59 @@
+{
+  "nodes": [
+    {
+      "id": "sources",
+      "type": "group",
+      "label": "Keep your source material in view",
+      "x": -25,
+      "y": -40,
+      "width": 1125,
+      "height": 405,
+      "color": "5"
+    },
+    {
+      "id": "markdown",
+      "type": "file",
+      "x": 0,
+      "y": 0,
+      "width": 330,
+      "height": 330,
+      "file": "readme-note.md"
+    },
+    {
+      "id": "image",
+      "type": "file",
+      "x": 390,
+      "y": 0,
+      "width": 260,
+      "height": 330,
+      "file": "../media/icon.png"
+    },
+    {
+      "id": "nested",
+      "type": "file",
+      "x": 710,
+      "y": 0,
+      "width": 340,
+      "height": 330,
+      "file": "basic.canvas"
+    }
+  ],
+  "edges": [
+    {
+      "id": "source",
+      "fromNode": "markdown",
+      "toNode": "image",
+      "fromSide": "right",
+      "toSide": "left",
+      "color": "5"
+    },
+    {
+      "id": "canvas",
+      "fromNode": "image",
+      "toNode": "nested",
+      "fromSide": "right",
+      "toSide": "left",
+      "color": "6"
+    }
+  ]
+}
