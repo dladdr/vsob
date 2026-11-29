@@ -8,7 +8,7 @@ Two subagents researched the official baseline and audited the implementation in
 
 ## Remediation branch
 
-The original findings and matrix below describe the baseline above. Follow-up work is on **`codex/canvas-parity-fixes`**, with the package version kept at **1.0.0**. Baseline code citations link to the audited commit so they remain accurate after fixes.
+The original findings and matrix below describe the baseline above. Follow-up work was reviewed on **`codex/canvas-parity-fixes`** and is included in **1.0.1** on `master`. Baseline code citations link to the audited commit so they remain accurate after fixes.
 
 The branch fixes the twelve observed probes: extension metadata survives edits; invalid documents disable stale writes while preserving recovery drafts; independent incoming changes merge and conflicting edits expose recovery controls; non-canvas JSON produces validation errors; headings and fenced code render; Ctrl/Cmd openers work; ordinary text, URL and canvas clipboard payloads create cards; nested groups move together; deleted groups lose attached connections; and selected overflowing previews scroll normally.
 

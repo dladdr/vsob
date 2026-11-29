@@ -6,7 +6,7 @@ Validation: **70 unit/provider tests, 79 browser UI tests, eleven VS Code host c
 
 An [independent review follow-up](review-follow-up.md) records the correctness and native-behavior fixes.
 
-Package version remains **1.0.0**. Work stays on **`codex/canvas-parity-fixes`** and does not update the release.
+These changes are included in **1.0.1** on **`master`**, following review on `codex/canvas-parity-fixes`.
 
 Notable differences remain explicit: Bases uses a bounded, non-JavaScript expression interpreter and rejects unknown expressions; external websites/codecs can restrict previews; nested canvases provide graph previews and open-to-edit navigation; PNG export renders semantic canvas content rather than capturing every rich HTML/web-frame pixel. Arbitrary third-party Obsidian plugin views/functions are outside this native-core comparison. No native-app pixel or timing equivalence is claimed.
 

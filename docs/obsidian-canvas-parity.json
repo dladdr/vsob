@@ -1355,6 +1355,8 @@
       "realVSCodeHostChecks": 11,
       "isolatedPackagedRuntimeSmokeCheck": true
     },
-    "independentReview": "docs/review-follow-up.md"
+    "independentReview": "docs/review-follow-up.md",
+    "releaseVersion": "1.0.1",
+    "mergedBranch": "master"
   }
 }

@@ -1,0 +1,12 @@
+# Changelog
+
+## 1.0.1
+
+- Add PDF, audio/video, web, Bases and nested-canvas previews, embedded-note editing, wikilinks and transclusions.
+- Add file/folder imports, note conversion, group backgrounds, layout tools, resize snapping, read-only mode and PNG export.
+- Add heading/block selectors, web URL actions, Bases view pinning/reset, and Command Palette navigation/export.
+- Preserve external edits, metadata, stacking order, drafts, selection and viewport state across saves and refreshes.
+- Correct vault resolution, clipboard validation, group connections, justification, editing shortcuts and preview refresh behavior.
+- Expand coverage to 70 unit/provider tests, 79 browser tests and 11 real VS Code host checks, plus isolated VSIX smoke testing.
+
+See the [coverage ledger](docs/feature-coverage.md) for supported features and remaining differences from native Obsidian.
