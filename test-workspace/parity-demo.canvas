@@ -1,0 +1,93 @@
+{
+  "nodes": [
+    {
+      "id": "group",
+      "type": "group",
+      "label": "Feature tour \u2014 use Fit to see everything",
+      "x": -30,
+      "y": -60,
+      "width": 1230,
+      "height": 700,
+      "color": "6"
+    },
+    {
+      "id": "note",
+      "type": "file",
+      "file": "parity-note.md",
+      "x": 0,
+      "y": 0,
+      "width": 360,
+      "height": 260,
+      "subpath": "#Focus section"
+    },
+    {
+      "id": "pdf",
+      "type": "file",
+      "file": "parity-guide.pdf",
+      "x": 400,
+      "y": 0,
+      "width": 360,
+      "height": 260
+    },
+    {
+      "id": "base",
+      "type": "file",
+      "file": "parity.base",
+      "x": 800,
+      "y": 0,
+      "width": 360,
+      "height": 260,
+      "subpath": "#Ready notes"
+    },
+    {
+      "id": "audio",
+      "type": "file",
+      "file": "parity-tone.wav",
+      "x": 0,
+      "y": 320,
+      "width": 360,
+      "height": 160
+    },
+    {
+      "id": "wiki",
+      "type": "text",
+      "text": "# Links and embeds\n\n[[parity-note#Focus section|Open focus section]]\n\n![[parity-note#^demo-block]]\n\n![[parity-guide.pdf#page=1]]",
+      "x": 400,
+      "y": 320,
+      "width": 360,
+      "height": 280
+    },
+    {
+      "id": "web",
+      "type": "link",
+      "url": "https://example.com",
+      "x": 800,
+      "y": 320,
+      "width": 360,
+      "height": 280
+    }
+  ],
+  "edges": [
+    {
+      "id": "note-pdf",
+      "fromNode": "note",
+      "toNode": "pdf",
+      "label": "Rich previews"
+    },
+    {
+      "id": "pdf-base",
+      "fromNode": "pdf",
+      "toNode": "base",
+      "label": "Queries + views",
+      "toEnd": "arrow"
+    },
+    {
+      "id": "note-audio",
+      "fromNode": "note",
+      "toNode": "audio",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "color": "6"
+    }
+  ]
+}

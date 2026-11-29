@@ -68,3 +68,13 @@ test('chooses the closest matching alignment', () => {
   assert.equal(result.dx, 3);
   assert.ok(result.guides.every(g => g.points.every(p => p.y < 800)));
 });
+
+test('resize snapping adjusts only active edges and includes all matching target guides', () => {
+  const { snapResize } = require('../media/snapping.js');
+  const nodes = [node('moving', 0, 0, 100, 100), node('one', 300, 300, 100, 100), node('two', 300, 600, 100, 100)];
+  const result = snapResize(nodes, new Set(['moving']), { x: 0, y: 0, width: 297, height: 296 }, 'se', 1);
+  assert.deepEqual(result.rect, { x: 0, y: 0, width: 300, height: 300 });
+  assert.equal(result.guides.length, 2);
+  assert.ok(result.guides.find(g => g.axis === 'x').points.some(p => p.y === 700));
+  assert.deepEqual(snapResize(nodes, new Set(['moving']), { x: 0, y: 0, width: 290, height: 290 }, 'se', 2).rect, { x: 0, y: 0, width: 290, height: 290 });
+});

@@ -1345,14 +1345,15 @@
   "remediation": {
     "branch": "codex/canvas-parity-fixes",
     "packageVersion": "1.0.0",
-    "scope": "Confirmed findings Q01–Q12 and source-confirmed compatibility/synchronization issues; full feature-gap matrix remains backlog",
+    "scope": "All documented desktop feature rows; mobile gestures retain outside-scope classification. Native equivalence and bounded-runtime differences are documented in docs/feature-coverage.md.",
     "report": "docs/obsidian-canvas-parity.md#remediation-branch",
     "baselineObservations": "docs/obsidian-canvas-probes.json",
+    "featureCoverage": "docs/feature-coverage.md",
     "validation": {
-      "unitAndProviderTests": 28,
-      "browserTests": 29,
-      "realVSCodeHostChecks": 6,
-      "vsixVerified": true
+      "unitAndProviderTests": 53,
+      "browserTests": 64,
+      "realVSCodeHostChecks": 9,
+      "isolatedPackagedRuntimeSmokeCheck": true
     }
   }
 }

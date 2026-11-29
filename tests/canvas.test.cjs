@@ -17,7 +17,7 @@ function loadModelBuilder(previewText = '') {
         isImageFile: () => false,
         readTextFile: async () => previewText,
       };
-      return require(name);
+      return require(name.startsWith('.') ? path.resolve(root, 'out', name) : name);
     },
   });
   return text => exports.buildModel({
@@ -74,9 +74,10 @@ test('valid extension properties are retained separately from preview enrichment
     nodes: [{ ...node, type: 'file', file: 'example.md', subpath: '#Heading', _fileText: 'third-party value', custom: { enabled: true } }],
     edges: [{ id: 'self', fromNode: 'a', toNode: 'a', custom: ['value'] }],
   };
-  const model = await loadModelBuilder('actual preview')(JSON.stringify(data));
+  const preview = '# Heading\nactual preview';
+  const model = await loadModelBuilder(preview)(JSON.stringify(data));
   assert.equal(model.error, undefined);
-  assert.equal(model.data.nodes[0]._fileText, 'actual preview');
+  assert.equal(model.data.nodes[0]._fileText, preview);
   assert.deepEqual(JSON.parse(JSON.stringify(model.sourceData)), data);
   assert.notEqual(model.sourceData.nodes[0], model.data.nodes[0]);
 });

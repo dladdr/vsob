@@ -3,6 +3,8 @@ import * as vscode from 'vscode';
 import { CanvasData, WebviewToExtensionMessage } from './types';
 import { buildModel, canvasValidationError } from './modelBuilder';
 import { getWebviewHtml } from './webviewHtml';
+import { sliceSubpath } from './contentModel';
+import { canvasSettings, workspaceAction, editEmbeddedFile, updateCanvasSettings } from './workspaceFeatures';
 
 export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProvider {
   public static readonly viewType = 'obsidian.canvas';
@@ -50,6 +52,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
 
     const saveCanvas = async (message: any): Promise<void> => {
       if (disposed) return;
+      if (vscode.workspace.getConfiguration('obsidianCanvas', document.uri).get('readOnly', false)) { await updateWebview('saveRejected', message.requestId, 'Canvas is read-only'); return; }
       const base = snapshots.get(message.baseVersion);
       let remote: CanvasData;
       try { remote = JSON.parse(document.getText().trim() || '{}'); } catch { await updateWebview('saveRejected', message.requestId); return; }
@@ -92,8 +95,33 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     // Handle messages from the webview
     webviewPanel.webview.onDidReceiveMessage(
       async (message: any) => {
+        if (message.type === 'updateSettings') {
+          try { await updateCanvasSettings(document, message.settings); }
+          catch (error) { await webviewPanel.webview.postMessage({ type: 'workspaceResult', requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) }); }
+          return;
+        }
+        if (message.type === 'workspaceRequest' || message.type === 'editEmbeddedFile') {
+          try {
+            const result = message.type === 'editEmbeddedFile'
+              ? await editEmbeddedFile(document, message, referencedPaths)
+              : await workspaceAction(document, message);
+            await webviewPanel.webview.postMessage({ type: 'workspaceResult', requestId: message.requestId, action: message.action, ok: true, ...result });
+            if (message.type === 'editEmbeddedFile' || result.refresh) await updateWebview();
+          } catch (error) {
+            await webviewPanel.webview.postMessage({ type: 'workspaceResult', requestId: message.requestId, action: message.action, ok: false, error: error instanceof Error ? error.message : String(error) });
+          }
+          return;
+        }
+        if (message.type === 'history') {
+          await saveQueue;
+          if (!vscode.workspace.getConfiguration('obsidianCanvas', document.uri).get('readOnly', false)) {
+            await vscode.commands.executeCommand(message.direction === 'redo' ? 'redo' : 'undo');
+          }
+          return;
+        }
         if (message.type === 'flushComplete') { flushWaiters.get(message.requestId)?.(); return; }
         if (message.type === 'ready') {
+          await webviewPanel.webview.postMessage({ type: 'settingsChanged', settings: canvasSettings(document.uri) });
           await webviewPanel.webview.postMessage({
             type: 'snappingChanged',
             enabled: vscode.workspace.getConfiguration('obsidianCanvas').get<boolean>('snapping', true),
@@ -144,6 +172,9 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     }) : [];
 
     const configSub = vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('obsidianCanvas')) {
+        void webviewPanel.webview.postMessage({ type: 'settingsChanged', settings: canvasSettings(document.uri) });
+      }
       if (e.affectsConfiguration('obsidianCanvas.snapping')) {
         void webviewPanel.webview.postMessage({
           type: 'snappingChanged',
@@ -172,7 +203,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
         await this.openCanvas(message.path);
         break;
       case 'openFile':
-        await this.openFile(message.path);
+        await this.openFile(message.path, message.subpath);
         break;
       case 'openExternal':
         await this.openExternal(message.href);
@@ -206,14 +237,19 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     }
   }
 
-  private async openFile(filePath: string): Promise<void> {
+  private async openFile(filePath: string, subpath?: string): Promise<void> {
     try {
       const uri = vscode.Uri.file(filePath);
       const doc = await vscode.workspace.openTextDocument(uri);
-      await vscode.window.showTextDocument(doc, {
+      const section = subpath ? sliceSubpath(doc.getText(), subpath) : undefined;
+      const position = section?.found ? doc.positionAt(section.start) : undefined;
+      const editor = await vscode.window.showTextDocument(doc, {
         preview: false,
         viewColumn: vscode.ViewColumn.Active,
+        selection: position ? new vscode.Range(position, position) : undefined,
       });
+      if (position) editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+      if (section && !section.found) void vscode.window.showInformationMessage(`Section ${subpath} was not found in ${path.basename(filePath)}.`);
     } catch {
       vscode.window.showErrorMessage('Failed to open file from canvas.');
     }

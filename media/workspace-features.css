@@ -1,0 +1,63 @@
+#workspace-toolbar {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: calc(100vw - 24px);
+  z-index: 1000;
+  background: var(--vscode-editor-background, #202020);
+  padding: 5px;
+  border: 1px solid var(--vscode-panel-border, #555);
+  border-radius: 7px;
+}
+#workspace-toolbar button,
+.workspace-dialog button {
+  color: var(--vscode-button-foreground, #fff);
+  background: var(--vscode-button-secondaryBackground, #444);
+  border: 0;
+  padding: 5px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 11px;
+}
+#workspace-toolbar button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+#workspace-status {
+  position: fixed;
+  bottom: 64px;
+  left: 16px;
+  z-index: 2000;
+  max-width: 600px;
+  color: var(--vscode-foreground, #ddd);
+  background: var(--vscode-editor-background, #222);
+  padding: 6px;
+  border-radius: 4px;
+}
+#workspace-status:empty {
+  display: none;
+}
+.workspace-dialog {
+  color: var(--vscode-foreground, #ddd);
+  background: var(--vscode-editor-background, #222);
+  border: 1px solid #777;
+  border-radius: 6px;
+  padding: 20px;
+}
+.workspace-dialog input {
+  display: block;
+  min-width: 320px;
+  margin: 10px 0;
+  padding: 8px;
+  color: inherit;
+  background: var(--vscode-input-background, #333);
+  border: 1px solid #777;
+}
+.workspace-dialog form > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

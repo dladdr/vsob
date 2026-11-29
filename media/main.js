@@ -23,6 +23,16 @@
   const stageEl    = /** @type {HTMLElement} */ (document.getElementById('stage'));
   const snapGuidesEl = document.getElementById('snap-guides');
   var snappingEnabled = true;
+  var preferences = { readOnly: false, grid: false, gridSize: 20, showLabels: true, wheelBehavior: 'pan', dragModifier: 'alt', modifierKey: 'platform' };
+  var spaceHeld = false;
+  var renderSubscribers = [];
+  function referenceModifier(event) {
+    if (preferences.modifierKey === 'alt') return event.altKey;
+    if (preferences.modifierKey === 'ctrl') return event.ctrlKey;
+    if (preferences.modifierKey === 'meta') return event.metaKey;
+    return event.ctrlKey || event.metaKey;
+  }
+  function readOnly() { return !!preferences.readOnly; }
 
   // @ts-ignore
   const vscodeApi = acquireVsCodeApi();
@@ -97,6 +107,7 @@
   var syncConflict = false;
   var pendingRefresh = false;
   var flushRequestId = null;
+  var publicFlushWaiters = [];
   var saveDocumentPending = false;
   var svgDefs = null;
   var markerCache = new Map();
@@ -153,7 +164,7 @@
     if (saveDocument === true) saveDocumentPending = true;
     saveTimeout = null;
     if (pendingRefresh && mode === 'idle' && !syncConflict) refreshMergedCanvas();
-    if (!canvasData || syncConflict || inFlight) return;
+    if (!canvasData || syncConflict || inFlight || readOnly()) return;
     var clean = cleanCanvas();
     if (JSON.stringify(clean) === JSON.stringify(sourceData) && !saveDocumentPending) return;
     var requestId = ++requestSequence;
@@ -165,11 +176,13 @@
   }
 
   function completeFlush() {
+    if (!inFlight) { var waiters=publicFlushWaiters.splice(0); waiters.forEach(function(resolve) { resolve(!syncConflict); }); }
     if (flushRequestId !== null && !inFlight) { vscodeApi.postMessage({ type: 'flushComplete', requestId: flushRequestId, conflict: syncConflict }); flushRequestId = null; }
   }
 
   var enrichmentKeys = new Set(['_filePath', '_fileUri', '_debugSearch', '_isImage', '_imageDataUri', '_imageMeta', '_fileError', '_isCanvas', '_canvasData', '_fileText', '_canvasError', '_fileHtml']);
   function stripEnrichment(obj, collection) {
+    if (window.CanvasContent && window.CanvasContent.enrichmentKeys) window.CanvasContent.enrichmentKeys.forEach(function(key) { enrichmentKeys.add(key); });
     if (collection === 'edges') return assignOwn({}, obj);
     var original = importedNodeSources.get(obj.id) || (sourceData && (sourceData.nodes || []).find(function(n) { return n.id === obj.id; }));
     var out = {};
@@ -213,6 +226,7 @@
   window.addEventListener('message', function(event) {
     var message = event.data;
     if (!message) return;
+    if (message.type === 'settingsChanged') { setSettings(message.settings || {}); return; }
     if (message.type === 'flushRequest') { flushRequestId = message.requestId; flushSave(); completeFlush(); return; }
     if (message.type === 'snappingChanged') {
       snappingEnabled = message.enabled;
@@ -263,6 +277,7 @@
     (merged.data.nodes || []).forEach(function(n) {
       if (!hostIds.has(n.id)) importedNodeSources.set(n.id, JSON.parse(JSON.stringify(n)));
     });
+    if (window.CanvasContent && window.CanvasContent.enrichmentKeys) window.CanvasContent.enrichmentKeys.forEach(function(key) { enrichmentKeys.add(key); });
     // Carry enrichment onto merged raw fields, never onto the persistence snapshot.
     var enriched = assignOwn({}, merged.data, { nodes: (merged.data.nodes || []).map(function(n) {
       var hostNode = (message.model.data.nodes || []).find(function(v) { return v.id === n.id; });
@@ -304,9 +319,11 @@
       canvasData = enriched;
       pendingRefresh = true;
     } else renderCanvas({ data: enriched, sourceData: sourceData });
-    if (message.type === 'saved') { if (saveDocumentPending || flushRequestId !== null) { flushSave(); completeFlush(); } else scheduleSave(); }
+    if (message.type === 'saved') { if (saveDocumentPending || flushRequestId !== null || publicFlushWaiters.length) { flushSave(); completeFlush(); } else scheduleSave(); }
   });
 
+  document.addEventListener('click', function(e) { if (readOnly() && e.target.closest('#node-toolbar,#multi-toolbar,#edge-toolbar,#color-picker,#multi-color-picker,#edge-color-picker,#connect-context-menu')) { e.preventDefault();e.stopImmediatePropagation(); } },true);
+  installPublicApi();
   vscodeApi.postMessage({ type: 'ready' });
 
   // -----------------------------------------------------------------------
@@ -315,7 +332,7 @@
 
   viewportEl.addEventListener('mousedown', function(event) {
     // Middle mouse button — pan
-    if (event.button === 1) {
+    if (event.button === 1 || event.button === 2 || (event.button === 0 && spaceHeld)) {
       event.preventDefault();
       isPanning = true;
       panStart = { x: event.clientX, y: event.clientY, panX: panX, panY: panY };
@@ -324,7 +341,8 @@
     }
     if (event.button !== 0) return;
     var target = /** @type {HTMLElement} */ (event.target);
-    if ((event.ctrlKey || event.metaKey) && target.closest('a[href]')) return;
+    if (target.closest('.canvas-rich-interactive')) return;
+    if (referenceModifier(event) && target.closest('a[href],.node-canvas-clickable,.node-md-clickable,.node-link-clickable')) return;
 
     // If editing, clicking outside the textarea should finish editing
     if (mode === 'editing') {
@@ -376,6 +394,7 @@
 
   window.addEventListener('mousemove', function(event) {
     if (isPanning) {
+      if (Math.abs(event.clientX-panStart.x)+Math.abs(event.clientY-panStart.y)>3) hideConnectContextMenu();
       panX = panStart.panX + (event.clientX - panStart.x);
       panY = panStart.panY + (event.clientY - panStart.y);
       applyTransform();
@@ -399,16 +418,19 @@
     if (mode === 'connecting') { onConnectEnd(event); return; }
   });
 
+  window.addEventListener('keyup', function(event) { if (event.code === 'Space') spaceHeld = false; });
   window.addEventListener('blur', function() {
+    spaceHeld = false;
     if (mode === 'dragging') onDragEnd({ shiftKey: false });
     clearSnapGuides();
   });
 
   viewportEl.addEventListener('wheel', function(event) {
+    if (event.target.closest && event.target.closest('.canvas-rich-interactive') && !(event.ctrlKey || event.metaKey || spaceHeld)) return;
     var scrollTarget = event.target.closest && event.target.closest('.node-preview, .node-content-wrap');
-    if (!(event.ctrlKey || event.metaKey) && scrollTarget && scrollTarget.scrollHeight > scrollTarget.clientHeight && selectedNodeIds.size > 0 && scrollTarget.closest('.node.node-selected')) return;
+    if (!spaceHeld && !(event.ctrlKey || event.metaKey) && scrollTarget && scrollTarget.scrollHeight > scrollTarget.clientHeight && selectedNodeIds.size > 0 && scrollTarget.closest('.node.node-selected')) return;
     event.preventDefault();
-    if (event.ctrlKey || event.metaKey) {
+    if (event.ctrlKey || event.metaKey || spaceHeld || preferences.wheelBehavior === 'zoom') {
       var zoomDelta = -event.deltaY * 0.01;
       var nextScale = clamp(scale * (1 + zoomDelta), 0.25, 2.5);
       if (nextScale === scale) return;
@@ -420,16 +442,19 @@
       panX = cx - worldX * scale - baseOffsetX;
       panY = cy - worldY * scale - baseOffsetY;
     } else {
-      panX -= event.deltaX;
-      panY -= event.deltaY;
+      panX -= event.shiftKey ? event.deltaY : event.deltaX;
+      panY -= event.shiftKey ? event.deltaX : event.deltaY;
     }
     applyTransform();
   }, { passive: false });
 
   // Double-click to create node
   viewportEl.addEventListener('dblclick', function(event) {
-    if (mode === 'editing') return;
+    if (mode === 'editing' || readOnly()) return;
     var target = /** @type {HTMLElement} */ (event.target);
+    if (target.closest('.canvas-rich-interactive')) return;
+    var edgeTarget = target.closest('.edge-hit, .edge-label');
+    if (edgeTarget) { var eg = edgeTarget.closest('[data-edge-id]'); if (eg) { selectEdge(eg.dataset.edgeId); editEdgeLabel(); } return; }
     if (target.closest('.node[data-node-id]')) {
       var nodeEl = target.closest('.node[data-node-id]');
       // Skip group interior double-clicks
@@ -484,8 +509,9 @@
 
   // Ctrl+click for opening files/links (existing behavior)
   nodesEl.addEventListener('click', function(event) {
-    if (!(event.ctrlKey || event.metaKey)) return;
     var target = /** @type {HTMLElement} */ (event.target);
+    if (target.closest('a[href]')) event.preventDefault();
+    if (!referenceModifier(event)) return;
     var anchor = target.closest('a[href]');
     if (anchor) {
       var href = anchor.getAttribute('href') || '';
@@ -533,9 +559,11 @@
     hideConnectionPorts();
     hideSelectionBounds();
     hideMultiToolbar();
+    window.dispatchEvent(new Event('canvas-selection-changed'));
   }
 
   function updateSelectionUI() {
+    window.dispatchEvent(new Event('canvas-selection-changed'));
     if (selectedNodeIds.size === 1) {
       var singleId = selectedNodeIds.values().next().value;
       showToolbar(singleId);
@@ -675,11 +703,12 @@
   }
 
   function applyColorToMultiple(colorKey) {
+    if (readOnly()) return;
     selectedNodeIds.forEach(function(id) {
       var node = findNode(id);
       if (!node) return;
       if (colorKey === '0') delete node.color;
-      else node.color = colorKey;
+      else node.color = PALETTE_KEYS.indexOf(colorKey) > 6 ? PALETTE[colorKey] : colorKey;
       // Re-render in place
       var oldEl = nodeElMap.get(id);
       if (oldEl) {
@@ -712,6 +741,7 @@
     var g = edgeElMap.get(edgeId);
     if (g) g.classList.add('edge-selected');
     showEdgeToolbar(edgeId);
+    window.dispatchEvent(new Event('canvas-selection-changed'));
   }
 
   function deselectEdge() {
@@ -777,6 +807,7 @@
   }
 
   function deleteSelectedEdge() {
+    if (readOnly()) return;
     if (!selectedEdgeId || !canvasData) return;
     var eid = selectedEdgeId;
     deselectEdge();
@@ -788,6 +819,7 @@
   }
 
   function cycleEdgeDirection() {
+    if (readOnly()) return;
     var edge = findEdge(selectedEdgeId);
     if (!edge) return;
     // Cycle: forward (default) → backward → both → none → forward
@@ -811,6 +843,7 @@
   }
 
   function editEdgeLabel() {
+    if (readOnly()) return;
     var edge = findEdge(selectedEdgeId);
     if (!edge) return;
     var from = findNode(edge.fromNode), to = findNode(edge.toNode);
@@ -890,7 +923,7 @@
       if (!edge) return;
       var c = swatch.dataset.color;
       if (c === '0') delete edge.color;
-      else edge.color = c;
+      else edge.color = PALETTE_KEYS.indexOf(c) > 6 ? PALETTE[c] : c;
       reRenderEdge(edge);
       selectEdge(edge.id);
       hideEdgeColorPicker();
@@ -1018,7 +1051,13 @@
   // -----------------------------------------------------------------------
 
   window.addEventListener('keydown', function(event) {
-    if (mode === 'editing') return;
+    if (mode === 'editing' || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
+    if (event.code === 'Space') { spaceHeld = true; event.preventDefault(); }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); if (canvasData) selectNodes(canvasData.nodes.map(function(n) { return n.id; })); return; }
+    if (event.shiftKey && event.code === 'Digit1') { event.preventDefault(); fitNodes(); return; }
+    if (event.shiftKey && event.code === 'Digit2') { event.preventDefault(); fitNodes(Array.from(selectedNodeIds)); return; }
+    if (!readOnly() && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key) && selectedNodeIds.size) { event.preventDefault(); var amount = event.shiftKey ? 10 : 1; publicMutate(function(data) { var moveIds = new Set(selectedNodeIds); selectedNodeIds.forEach(function(id) { var group=findNode(id);if(group&&group.type==='group')getNodesContainedIn(group).forEach(function(child){moveIds.add(child);}); }); data.nodes.forEach(function(n) { if (moveIds.has(n.id)) { n.x += event.key === 'ArrowRight' ? amount : event.key === 'ArrowLeft' ? -amount : 0; n.y += event.key === 'ArrowDown' ? amount : event.key === 'ArrowUp' ? -amount : 0; } }); }); return; }
+    if ((event.key === 'Delete' || event.key === 'Backspace') && selectedEdgeId) { event.preventDefault(); deleteSelectedEdge(); return; }
 
     // Delete selected nodes
     if ((event.key === 'Delete' || event.key === 'Backspace') && selectedNodeIds.size > 0) {
@@ -1085,6 +1124,7 @@
   });
 
   function doPaste(text) {
+    if (readOnly()) return;
     if (!canvasData) return;
     var parsed;
     try { parsed = JSON.parse(text); } catch (_) {}
@@ -1248,12 +1288,13 @@
   }
 
   function applyColorToNode(nodeId, colorKey) {
+    if (readOnly()) return;
     var node = findNode(nodeId);
     if (!node) return;
     if (colorKey === '0') {
       delete node.color;
     } else {
-      node.color = colorKey;
+      node.color = PALETTE_KEYS.indexOf(colorKey) > 6 ? PALETTE[colorKey] : colorKey;
     }
     // Re-render node in place
     var oldEl = nodeElMap.get(nodeId);
@@ -1272,6 +1313,7 @@
   // -----------------------------------------------------------------------
 
   function deleteSelectedNodes() {
+    if (readOnly()) return;
     if (selectedNodeIds.size === 0 || !canvasData) return;
     // For groups: only delete the group itself, not contained nodes
     var toDelete = new Set(selectedNodeIds);
@@ -1300,6 +1342,7 @@
   // -----------------------------------------------------------------------
 
   function createNode(x, y) {
+    if (readOnly()) return;
     if (!canvasData) return;
     var node = {
       id: generateId(),
@@ -1323,6 +1366,7 @@
   }
 
   function createGroup(x, y) {
+    if (readOnly()) return;
     if (!canvasData) return;
     var node = {
       id: generateId(),
@@ -1379,6 +1423,7 @@
   }
 
   function startGroupLabelEdit(nodeId) {
+    if (readOnly()) return;
     var node = findNode(nodeId);
     if (!node || node.type !== 'group') return;
     mode = 'editing';
@@ -1435,18 +1480,18 @@
 
     // If clicking an unselected node without Shift, select just this one
     // If Shift-clicking, toggle it in the selection
-    if (event.shiftKey) {
-      if (selectedNodeIds.has(nodeId)) {
-        selectedNodeIds.delete(nodeId);
-        var el2 = nodeElMap.get(nodeId);
-        if (el2) el2.classList.remove('node-selected');
-        updateSelectionUI();
-        return;
-      } else {
-        selectNode(nodeId, true);
-      }
-    } else if (!selectedNodeIds.has(nodeId)) {
-      selectNode(nodeId);
+    var shiftToggle = event.shiftKey && selectedNodeIds.has(nodeId);
+    if (event.shiftKey && !selectedNodeIds.has(nodeId)) selectNode(nodeId, true);
+    else if (!event.shiftKey && !selectedNodeIds.has(nodeId)) selectNode(nodeId);
+
+    if (readOnly()) return;
+    var duplicateModifier = preferences.dragModifier === 'ctrl' ? event.ctrlKey : preferences.dragModifier === 'meta' ? event.metaKey : event.altKey;
+    if (duplicateModifier) {
+      var clipboard = JSON.parse(getSelectionClipData());
+      var before = new Set(canvasData.nodes.map(function(n) { return n.id; }));
+      addRawNodes(clipboard.nodes, clipboard.edges, true, false);
+      selectNodes(canvasData.nodes.filter(function(n) { return !before.has(n.id); }).map(function(n) { return n.id; }));
+      nodeId = selectedNodeIds.values().next().value;
     }
 
     // Build drag state for all selected nodes + children of selected groups
@@ -1469,7 +1514,7 @@
       startMY: event.clientY,
       nodeStarts: nodeStarts,
       moved: false,
-      clickedNodeId: nodeId,
+      clickedNodeId: nodeId, shiftToggle: shiftToggle,
     };
     event.preventDefault();
   }
@@ -1481,13 +1526,16 @@
     if (!dragState.moved && Math.abs(dx) + Math.abs(dy) < DRAG_THRESHOLD) return;
     dragState.moved = true;
 
+    if (event.shiftKey) { if (Math.abs(dx) >= Math.abs(dy)) dy = 0; else dx = 0; }
     dx = Math.round(dx);
     dy = Math.round(dy);
-    var snapped = snappingEnabled
+    if (preferences.grid && !spaceHeld) { var firstStart = dragState.nodeStarts.values().next().value; var gridSize = preferences.gridSize || 20; dx = Math.round((firstStart.x + dx) / gridSize) * gridSize - firstStart.x; dy = Math.round((firstStart.y + dy) / gridSize) * gridSize - firstStart.y; }
+    var snapped = snappingEnabled && !spaceHeld && !preferences.grid
       ? window.CanvasSnapping.snapMovement(canvasData.nodes, dragState.nodeStarts, dx, dy, scale)
       : { dx: dx, dy: dy, guides: [] };
     dx = Math.round(snapped.dx);
     dy = Math.round(snapped.dy);
+    if (event.shiftKey) { if (Math.abs(dx) >= Math.abs(dy)) dy = 0; else dx = 0; }
     if (dx !== snapped.dx || dy !== snapped.dy) snapped.guides = [];
     drawSnapGuides(snapped.guides);
 
@@ -1511,10 +1559,13 @@
     clearSnapGuides();
     var wasMoved = dragState && dragState.moved;
     var clickedId = dragState ? dragState.clickedNodeId : null;
+    var shiftToggle = dragState && dragState.shiftToggle;
     mode = 'idle';
     dragState = null;
     if (wasMoved) {
       scheduleSave();
+    } else if (clickedId && shiftToggle) {
+      selectedNodeIds.delete(clickedId); var toggled=nodeElMap.get(clickedId);if(toggled)toggled.classList.remove('node-selected');updateSelectionUI();
     } else if (clickedId && !event.shiftKey) {
       selectNode(clickedId);
     }
@@ -1558,19 +1609,24 @@
   function hideResizeHandles() { /* handles are now embedded in nodes */ }
 
   function startResize(event, handleEl) {
+    if (readOnly()) return;
     var handle = handleEl.dataset.handle;
     var nodeId = handleEl.dataset.nodeId;
     if (!nodeId) return;
     var node = findNode(nodeId);
     if (!node) return;
-    selectNode(nodeId);
+    if (!selectedNodeIds.has(nodeId)) selectNode(nodeId);
+    var originals = new Map();
+    var resizeNodes = canvasData.nodes.filter(function(n) { return selectedNodeIds.has(n.id); });
+    resizeNodes.forEach(function(n) { originals.set(n.id, {x:n.x,y:n.y,width:n.width,height:n.height}); });
+    var resizeBounds = getBounds(resizeNodes);
     mode = 'resizing';
     resizeState = {
       nodeId: nodeId,
       handle: handle,
       startMX: event.clientX,
       startMY: event.clientY,
-      oX: node.x, oY: node.y, oW: node.width, oH: node.height,
+      oX: resizeBounds.minX, oY: resizeBounds.minY, oW: resizeBounds.maxX-resizeBounds.minX, oH: resizeBounds.maxY-resizeBounds.minY, originals: originals,
     };
     event.preventDefault();
     event.stopPropagation();
@@ -1591,19 +1647,39 @@
     if (h.includes('s')) nh = Math.max(MIN_NODE_H, resizeState.oH + dy);
     if (h.includes('n')) { nh = Math.max(MIN_NODE_H, resizeState.oH - dy); ny = resizeState.oY + resizeState.oH - nh; }
 
-    node.x = Math.round(nx); node.y = Math.round(ny);
-    node.width = Math.round(nw); node.height = Math.round(nh);
-
-    var el = nodeElMap.get(resizeState.nodeId);
-    if (el) {
-      el.style.left = node.x + 'px'; el.style.top = node.y + 'px';
-      el.style.width = node.width + 'px'; el.style.height = node.height + 'px';
+    if (event.shiftKey) {
+      var ratio = resizeState.oW / resizeState.oH;
+      if (Math.abs(nw-resizeState.oW) / resizeState.oW >= Math.abs(nh-resizeState.oH) / resizeState.oH) nh = nw / ratio; else nw = nh * ratio;
+      if (h.includes('w')) nx = resizeState.oX + resizeState.oW - nw;
+      if (h.includes('n')) ny = resizeState.oY + resizeState.oH - nh;
     }
-    updateEdgesForNode(resizeState.nodeId);
-    positionOverlays(node);
+    var rectangle = {x:nx,y:ny,width:nw,height:nh};
+    if (!spaceHeld && preferences.grid) {
+      var grid = preferences.gridSize || 20;
+      if (h.includes('e')) rectangle.width = Math.round((nx+nw)/grid)*grid-nx;
+      if (h.includes('s')) rectangle.height = Math.round((ny+nh)/grid)*grid-ny;
+      if (h.includes('w')) { rectangle.x=Math.round(nx/grid)*grid;rectangle.width=nx+nw-rectangle.x; }
+      if (h.includes('n')) { rectangle.y=Math.round(ny/grid)*grid;rectangle.height=ny+nh-rectangle.y; }
+      clearSnapGuides();
+    } else if (!spaceHeld && snappingEnabled && !event.shiftKey) {
+      var snap = window.CanvasSnapping.snapResize(canvasData.nodes, new Set(resizeState.originals.keys()), rectangle, h, scale);
+      rectangle=snap.rect; drawSnapGuides(snap.guides);
+    } else clearSnapGuides();
+    rectangle.width=Math.max(MIN_NODE_W,rectangle.width); rectangle.height=Math.max(MIN_NODE_H,rectangle.height);
+    resizeState.originals.forEach(function(original,id) {
+      var current=findNode(id);if(!current)return;
+      current.x=Math.round(rectangle.x+(original.x-resizeState.oX)*rectangle.width/resizeState.oW);
+      current.y=Math.round(rectangle.y+(original.y-resizeState.oY)*rectangle.height/resizeState.oH);
+      current.width=Math.max(10,Math.round(original.width*rectangle.width/resizeState.oW));
+      current.height=Math.max(10,Math.round(original.height*rectangle.height/resizeState.oH));
+      var el=nodeElMap.get(id); if(el) {el.style.left=current.x+'px';el.style.top=current.y+'px';el.style.width=current.width+'px';el.style.height=current.height+'px';}
+      updateEdgesForNode(id);
+    });
+    if(selectedNodeIds.size>1) {updateSelectionBounds();positionMultiToolbar();}else positionOverlays(node);
   }
 
   function onResizeEnd(event) {
+    clearSnapGuides();
     mode = 'idle';
     resizeState = null;
     scheduleSave();
@@ -1617,6 +1693,7 @@
   function hideConnectionPorts() { /* ports are now embedded in nodes */ }
 
   function startConnect(event, portEl) {
+    if (readOnly()) return;
     var nodeId = portEl.dataset.nodeId;
     var side = portEl.dataset.side;
     if (!nodeId || !side) return;
@@ -1846,6 +1923,7 @@
   // -----------------------------------------------------------------------
 
   function startTextEdit(nodeId) {
+    if (readOnly()) return;
     var node = findNode(nodeId);
     if (!node || node.type !== 'text') return;
     mode = 'editing';
@@ -2022,6 +2100,9 @@
       edgesEl.appendChild(g);
       edgeElMap.set(edge.id, g);
     }
+    document.body.classList.toggle('canvas-read-only', readOnly());
+    document.body.classList.toggle('canvas-hide-labels', preferences.showLabels === false);
+    renderSubscribers.forEach(function(fn) { fn(); });
   }
 
   // -----------------------------------------------------------------------
@@ -2029,6 +2110,7 @@
   // -----------------------------------------------------------------------
 
   function applyTransform() {
+    document.body.classList.toggle('canvas-low-zoom', scale < (Number(preferences.contentZoomThreshold) || 0));
     stageEl.style.transform = 'translate(' + (baseOffsetX + panX) + 'px, ' + (baseOffsetY + panY) + 'px) scale(' + scale + ')';
     vscodeApi.setState(assignOwn({}, vscodeApi.getState() || {}, {
       viewport: { panX: panX, panY: panY, baseOffsetX: baseOffsetX, baseOffsetY: baseOffsetY, scale: scale },
@@ -2071,6 +2153,7 @@
       else renderTextNode(content, node);
       el.appendChild(content);
 
+    }
       // Connection ports sit outside the clipping wrapper
       ['top','right','bottom','left'].forEach(function(side) {
         var p = document.createElement('div');
@@ -2079,8 +2162,6 @@
         p.dataset.nodeId = node.id;
         el.appendChild(p);
       });
-    }
-
     // Resize handles on all nodes (visible on hover)
     ['nw','n','ne','e','se','s','sw','w'].forEach(function(h) {
       var d = document.createElement('div');
@@ -2094,6 +2175,7 @@
   }
 
   function renderGroupNode(el, node) {
+    if (window.CanvasContent && window.CanvasContent.applyBackground) window.CanvasContent.applyBackground(el, node);
     el.classList.add('node-group');
     if (node.label) {
       var label = document.createElement('div');
@@ -2104,6 +2186,8 @@
   }
 
   function renderLinkNode(el, node) {
+    if (node.url) { el.classList.add('node-link-clickable'); el.dataset.url = node.url; }
+    if (renderRichContent(el, node)) return;
     el.classList.add('node-link');
     if (node.url) { el.classList.add('node-link-clickable'); el.dataset.url = node.url; }
     var label = document.createElement('div');
@@ -2117,6 +2201,8 @@
   }
 
   function renderFileNode(el, node) {
+    if (node._filePath && /\.md$/i.test(node.file || '')) { el.classList.add('node-md-clickable'); el.dataset.mdPath = node._filePath; }
+    if (renderRichContent(el, node)) return;
     el.classList.add('node-file');
     if (isCanvasFile(node)) renderCanvasFileNode(el, node);
     else if (isImageFile(node)) renderImageFileNode(el, node);
@@ -2200,6 +2286,7 @@
       body.classList.add(linesCount === 1 ? 'node-text-lines-1' : 'node-text-lines-3');
     }
     el.appendChild(body);
+    if (window.CanvasContent && window.CanvasContent.decorateText) window.CanvasContent.decorateText(el, node, window.CanvasApp);
   }
 
   // -----------------------------------------------------------------------
@@ -2522,6 +2609,90 @@
   // -----------------------------------------------------------------------
   // Utility
   // -----------------------------------------------------------------------
+
+  function hasLocalDraft() {
+    if (!canvasData) return false;
+    var base = assignOwn({}, sourceData || {});
+    base.nodes = base.nodes || []; base.edges = base.edges || [];
+    return JSON.stringify(cleanCanvas()) !== JSON.stringify(base);
+  }
+  function setSettings(settings) {
+    if (settings.readOnly === true && !readOnly() && hasLocalDraft()) showConflict(['read-only enabled with unsaved changes']);
+    assignOwn(preferences, settings);
+    if (typeof settings.snapping === 'boolean') snappingEnabled = settings.snapping;
+    document.body.classList.toggle('canvas-read-only', readOnly());
+    document.body.classList.toggle('canvas-hide-labels', preferences.showLabels === false);
+    if (readOnly()) { stageEl.querySelectorAll('.node-text-editor,.group-label-editor,.edge-label-editor').forEach(function(el) { el.remove(); }); mode = 'idle'; dragState = resizeState = null; }
+    applyTransform();
+    window.dispatchEvent(new CustomEvent('canvas-settings-changed', { detail: preferences }));
+  }
+  function publicRefresh() { if (!canvasData) return; var selected = Array.from(selectedNodeIds); renderCanvas({ data: canvasData, sourceData: sourceData }); selectNodes(selected.filter(function(id) { return !!findNode(id); })); }
+  function publicMutate(fn) {
+    if (!canvasData || readOnly() || syncConflict) return false;
+    var previous = new Map(canvasData.nodes.map(function(n) { return [n.id, { x:n.x,y:n.y,width:n.width,height:n.height,type:n.type }]; }));
+    fn(canvasData);
+    // Carry unchanged descendants when a layout/action moves their containing group.
+    // Explicitly arranged descendants keep their own new positions; the smallest moved
+    // containing group owns descendants shared by nested selections.
+    var groups = canvasData.nodes.filter(function(n) { var before=previous.get(n.id);return before&&n.type==='group'&&(n.x!==before.x||n.y!==before.y); }).sort(function(a,b) {return a.width*a.height-b.width*b.height;});
+    var carried = new Set();
+    groups.forEach(function(group) {
+      var beforeGroup=previous.get(group.id),dx=group.x-beforeGroup.x,dy=group.y-beforeGroup.y;
+      canvasData.nodes.forEach(function(node) {
+        var before=previous.get(node.id);
+        if(!before||node.id===group.id||carried.has(node.id)||node.x!==before.x||node.y!==before.y)return;
+        if(before.x>=beforeGroup.x&&before.y>=beforeGroup.y&&before.x+before.width<=beforeGroup.x+beforeGroup.width&&before.y+before.height<=beforeGroup.y+beforeGroup.height) {
+          node.x+=dx;node.y+=dy;carried.add(node.id);
+        }
+      });
+    });
+    publicRefresh(); scheduleSave(); return true;
+  }
+  function addRawNodes(nodes, edges, freshIds, center) {
+    if (!canvasData || readOnly()) return [];
+    var copies = JSON.parse(JSON.stringify(nodes)); var idMap = new Map();
+    var offset = { x: 0, y: 0 };
+    if (center && copies.length) { var bounds = getBounds(copies); var view = window.CanvasApp.getViewCenter(); offset.x = view.x - (bounds.minX + bounds.maxX) / 2; offset.y = view.y - (bounds.minY + bounds.maxY) / 2; }
+    copies.forEach(function(n) { var previous = n.id; if (freshIds || !n.id || findNode(n.id)) n.id = generateId(); idMap.set(previous,n.id); n.x = Math.round(n.x + offset.x); n.y = Math.round(n.y + offset.y); importedNodeSources.set(n.id, JSON.parse(JSON.stringify(n))); canvasData.nodes.push(n); });
+    (edges || []).forEach(function(e) { var copy = assignOwn({}, e, { id: generateId(), fromNode: idMap.get(e.fromNode), toNode: idMap.get(e.toNode) }); if (copy.fromNode && copy.toNode) canvasData.edges.push(copy); });
+    publicRefresh(); selectNodes(copies.map(function(n) { return n.id; })); scheduleSave(); return copies;
+  }
+  function fitNodes(ids) {
+    if (!canvasData) return;
+    var nodes = ids && ids.length ? canvasData.nodes.filter(function(n) { return ids.includes(n.id); }) : canvasData.nodes;
+    if (!nodes.length) return;
+    var bounds = getBounds(nodes), rect = viewportEl.getBoundingClientRect();
+    scale = clamp(Math.min((rect.width - 100) / Math.max(1,bounds.maxX-bounds.minX), (rect.height - 100) / Math.max(1,bounds.maxY-bounds.minY)), .1, 4);
+    panX = rect.width/2 - (bounds.minX+bounds.maxX)*scale/2 - baseOffsetX;
+    panY = rect.height/2 - (bounds.minY+bounds.maxY)*scale/2 - baseOffsetY; applyTransform();
+  }
+  function renderRichContent(el,node) {
+    if (!window.CanvasContent || !window.CanvasContent.render) return false;
+    var content = window.CanvasContent.render(node, { postMessage: function(message) { vscodeApi.postMessage(message); }, escapeHtml: escapeHtml, app: window.CanvasApp });
+    if (!content) return false; el.appendChild(content); return true;
+  }
+  function installPublicApi() {
+    window.CanvasApp = {
+      getState: function() { return vscodeApi.getState() || {}; }, setState: function(patch) { vscodeApi.setState(assignOwn({},vscodeApi.getState()||{},patch)); },
+      renderMarkdown: renderMarkdown,
+      getData: cleanCanvas, getSelection: function() { return canvasData ? canvasData.nodes.filter(function(n) { return selectedNodeIds.has(n.id); }) : []; },
+      getSelectedIds: function() { return Array.from(selectedNodeIds); }, getSelectedEdge: function() { return selectedEdgeId; },
+      getNodeElement: function(id) { return nodeElMap.get(id); }, isReadOnly: readOnly,
+      getViewport: function() { var r=viewportEl.getBoundingClientRect(); return { panX:panX,panY:panY,baseOffsetX:baseOffsetX,baseOffsetY:baseOffsetY,scale:scale,width:r.width,height:r.height }; },
+      getViewCenter: function() { var r=viewportEl.getBoundingClientRect();return clientToCanvas(r.width/2+r.left,r.height/2+r.top); },
+      sendMessage: function(message) { vscodeApi.postMessage(message); }, postMessage: function(message) { vscodeApi.postMessage(message); },
+      mutate: publicMutate, refresh: publicRefresh, save: scheduleSave, scheduleSave: scheduleSave, select: selectNodes,
+      addNodes: function(nodes,edges) { return addRawNodes(nodes,edges,false,false); }, importNodes: function(nodes,edges) { return addRawNodes(nodes,edges,true,true); },
+      updateNode: function(id,patch) { return publicMutate(function() { var node=findNode(id); if(node) assignOwn(node,patch); }); },
+      setSettings: setSettings, getSettings: function() { return assignOwn({},preferences); }, fit:fitNodes,
+      zoom: function(factor) { var r=viewportEl.getBoundingClientRect();var center=clientToCanvas(r.width/2,r.height/2);scale=clamp(scale*factor,.1,4);panX=r.width/2-center.x*scale-baseOffsetX;panY=r.height/2-center.y*scale-baseOffsetY;applyTransform(); },
+      resetZoom: function() { scale=1;applyTransform(); },
+      subscribeRender: function(fn) { renderSubscribers.push(fn);return function() { renderSubscribers=renderSubscribers.filter(function(x){return x!==fn;}); }; },
+      generateId:generateId, editEdge:editEdgeLabel, deleteEdge:deleteSelectedEdge, selectEdge:selectEdge,
+      clientToCanvas:clientToCanvas, flush:function() { return new Promise(function(resolve) { publicFlushWaiters.push(resolve); flushSave(); completeFlush(); }); },
+    };
+    window.dispatchEvent(new Event('canvas-app-ready'));
+  }
 
   function clamp(v,mn,mx){return Math.min(mx,Math.max(mn,v));}
   function svgEl(tag){return document.createElementNS('http://www.w3.org/2000/svg',tag);}

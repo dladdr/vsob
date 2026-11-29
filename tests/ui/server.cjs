@@ -19,7 +19,11 @@ function load(filename) {
     module, exports: module.exports, Buffer,
     require(name) {
       if (name === 'vscode') return vscode;
-      if (name.startsWith('.')) return load(path.resolve(path.dirname(filename), name + '.js'));
+      if (name.startsWith('.')) {
+        const resolved = path.resolve(path.dirname(filename), name + (path.extname(name) ? '' : '.js'));
+        if (resolved.includes(path.sep + 'vendor' + path.sep)) return require(resolved);
+        return load(resolved);
+      }
       return require(name);
     },
   }, { filename });
@@ -28,7 +32,6 @@ function load(filename) {
 
 const { getWebviewHtml } = load(path.join(root, 'out/webviewHtml.js'));
 const { buildModel } = load(path.join(root, 'out/modelBuilder.js'));
-const media = new Set(['main.js', 'snapping.js', 'canvas-sync.js', 'main.css']);
 http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://127.0.0.1:4173');
@@ -42,13 +45,17 @@ http.createServer(async (req, res) => {
     } else if (url.pathname === '/') {
       const html = getWebviewHtml({
         cspSource: 'http://127.0.0.1:4173',
-        asWebviewUri: uri => '/media/' + path.basename(uri.fsPath),
+        asWebviewUri: uri => '/media/' + path.relative(path.join(root, 'media'), uri.fsPath).split(path.sep).join('/'),
       }, { fsPath: root });
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end(html);
-    } else if (url.pathname.startsWith('/media/') && media.has(path.basename(url.pathname))) {
-      res.writeHead(200, { 'Content-Type': url.pathname.endsWith('.css') ? 'text/css' : 'text/javascript' });
-      res.end(fs.readFileSync(path.join(root, 'media', path.basename(url.pathname))));
+    } else if (url.pathname.startsWith('/media/')) {
+      const filename = path.resolve(root, '.' + decodeURIComponent(url.pathname));
+      const allowedRoot = path.join(root, 'media') + path.sep;
+      if (!filename.startsWith(allowedRoot) || !fs.existsSync(filename) || !fs.statSync(filename).isFile()) { res.writeHead(404); res.end(); return; }
+      const mime = { '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.png': 'image/png', '.svg': 'image/svg+xml' }[path.extname(filename)] || 'application/octet-stream';
+      res.writeHead(200, { 'Content-Type': mime });
+      res.end(fs.readFileSync(filename));
     } else {
       res.writeHead(404); res.end();
     }

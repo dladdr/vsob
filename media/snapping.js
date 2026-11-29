@@ -77,6 +77,27 @@
     }) };
   }
 
-  if (typeof module !== 'undefined' && module.exports) module.exports = { snapMovement: snapMovement };
-  else root.CanvasSnapping = { snapMovement: snapMovement };
+  function snapResize(nodes, excludedIds, rect, handle, scale) {
+    var result = Object.assign({}, rect), guides = [], threshold = 8 / scale;
+    ['x','y'].forEach(function(axis) {
+      var low = axis === 'x' ? 'w' : 'n', high = axis === 'x' ? 'e' : 's', size = axis === 'x' ? 'width' : 'height';
+      if (!handle.includes(low) && !handle.includes(high)) return;
+      var isLow = handle.includes(low), current = result[axis] + (isLow ? 0 : result[size]);
+      var candidates = [];
+      nodes.forEach(function(n) { if (excludedIds.has(n.id)) return; anchors(n,axis).forEach(function(a) { if (Math.abs(a.value-current) <= threshold) candidates.push(a.value); }); });
+      if (!candidates.length) return;
+      candidates.sort(function(a,b) { return Math.abs(a-current)-Math.abs(b-current); });
+      var target = Math.round(candidates[0]), delta = target-current;
+      if (isLow) { result[axis] += delta; result[size] -= delta; } else result[size] += delta;
+      var points=[];
+      function edgePoints(n,value) { if(axis==='x') return [{x:value,y:n.y},{x:value,y:n.y+n.height}]; return [{x:n.x,y:value},{x:n.x+n.width,y:value}]; }
+      points.push.apply(points,edgePoints(result,target));
+      nodes.forEach(function(n) { if(excludedIds.has(n.id))return; if(anchors(n,axis).some(function(a){return a.value===target;})) points.push.apply(points,edgePoints(n,target)); });
+      guides.push({axis:axis,points:points});
+    });
+    return {rect:result,guides:guides};
+  }
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = { snapMovement: snapMovement, snapResize: snapResize };
+  else root.CanvasSnapping = { snapMovement: snapMovement, snapResize: snapResize };
 })(typeof window !== 'undefined' ? window : globalThis);

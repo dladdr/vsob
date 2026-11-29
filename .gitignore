@@ -6,3 +6,4 @@ out/
 .vscode-test/
 playwright-report/
 test-results/
+media/vendor/

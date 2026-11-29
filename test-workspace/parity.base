@@ -1,0 +1,18 @@
+filters:
+  and:
+    - file.ext == "md"
+    - status == "ready"
+formulas:
+  doubled: score * 2
+views:
+  - type: table
+    name: Ready notes
+    order:
+      - file.name
+      - status
+      - formula.doubled
+    summaries:
+      formula.doubled: Sum
+  - type: cards
+    name: Cards
+    order: [file.name, status]

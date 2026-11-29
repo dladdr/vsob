@@ -72,6 +72,13 @@ export interface CanvasData {
 // ---------------------------------------------------------------------------
 
 export interface EnrichedNode extends CanvasNode {
+  _mediaKind?: string;
+  _mediaUri?: string;
+  _backgroundUri?: string;
+  _baseData?: unknown;
+  _originalFileText?: string;
+  _subpathFound?: boolean;
+  _fileVersion?: number;
   _filePath?: string;
   _fileUri?: string;
   _fileText?: string;
@@ -114,6 +121,7 @@ export interface OpenCanvasMessage {
 export interface OpenFileMessage {
   type: 'openFile';
   path: string;
+  subpath?: string;
 }
 
 export interface OpenExternalMessage {
