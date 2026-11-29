@@ -12,7 +12,8 @@ async function eventually(check) {
 }
 
 exports.run = async function() {
-  const extension = vscode.extensions.getExtension('vsob.obsidian-canvas-viewer');
+  const manifest = require('../../package.json');
+  const extension = vscode.extensions.getExtension(`${manifest.publisher}.${manifest.name}`);
   assert.ok(extension, 'extension is installed in the isolated VS Code instance');
   await extension.activate();
   assert.ok((await vscode.commands.getCommands()).includes('obsidianCanvas.toggleSnapping'));

@@ -1,0 +1,83 @@
+{
+  "nodes": [
+    {
+      "id": "instructions",
+      "type": "text",
+      "text": "## Snapping playground\n\nDrag the purple card near the reference cards. Watch the purple guide lines and dots.\n\n- Wheel / trackpad: pan. Ctrl or Cmd + wheel: zoom.\n- Command Palette: Obsidian Canvas: Toggle Snapping.\n- Release the mouse: guides disappear. Save after moving and check the view stays put.",
+      "x": 0,
+      "y": 0,
+      "width": 880,
+      "height": 190
+    },
+    {
+      "id": "move-edges",
+      "type": "text",
+      "text": "Drag me\nAlign my top and bottom with A + B.",
+      "x": 0,
+      "y": 240,
+      "width": 180,
+      "height": 110,
+      "color": "6"
+    },
+    {
+      "id": "edge-a",
+      "type": "text",
+      "text": "Reference A\nTop + center + bottom",
+      "x": 300,
+      "y": 400,
+      "width": 180,
+      "height": 110,
+      "color": "5"
+    },
+    {
+      "id": "edge-b",
+      "type": "text",
+      "text": "Reference B\nAll aligned items get dots",
+      "x": 600,
+      "y": 400,
+      "width": 180,
+      "height": 110,
+      "color": "5"
+    },
+    {
+      "id": "instructions-centers",
+      "type": "text",
+      "text": "## Centers and both axes\n\nMove the purple card into the gap below X and left of Y.\nDifferent card sizes help you spot center-only guides.\nShift-click two cards, then drag to test moving several items together.",
+      "x": 0,
+      "y": 610,
+      "width": 880,
+      "height": 160
+    },
+    {
+      "id": "move-centers",
+      "type": "text",
+      "text": "Drag me",
+      "x": 0,
+      "y": 830,
+      "width": 140,
+      "height": 100,
+      "color": "6"
+    },
+    {
+      "id": "center-x",
+      "type": "text",
+      "text": "Reference X\nAlign horizontal centers",
+      "x": 300,
+      "y": 820,
+      "width": 240,
+      "height": 100,
+      "color": "4"
+    },
+    {
+      "id": "center-y",
+      "type": "text",
+      "text": "Reference Y\nAlign vertical centers",
+      "x": 650,
+      "y": 1050,
+      "width": 180,
+      "height": 180,
+      "color": "4"
+    }
+  ],
+  "edges": []
+}

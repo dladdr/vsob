@@ -38,4 +38,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" ./*.vsix \
             --verify-tag \
             --title "$GITHUB_REF_NAME" \
-            --notes 'Obsidian Canvas Viewer for VS Code. Download the VSIX asset, then run Extensions: Install from VSIX in VS Code to install it.'
+            --notes 'Obsidian Canvas for VS Code. Download the VSIX asset, then run Extensions: Install from VSIX in VS Code to install it.'

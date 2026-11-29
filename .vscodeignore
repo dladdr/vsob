@@ -10,3 +10,4 @@ playwright.config.cjs
 playwright-report/**
 test-results/**
 .vscode-test/**
+design/**

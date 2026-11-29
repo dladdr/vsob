@@ -2,7 +2,7 @@
 /// <reference lib="dom" />
 
 /**
- * Obsidian Canvas Viewer & Editor – Webview renderer
+ * Obsidian Canvas – Webview renderer
  *
  * Handles DOM rendering, pan/zoom, and editing interactions for canvas
  * nodes, edges, and groups inside a VS Code webview.
