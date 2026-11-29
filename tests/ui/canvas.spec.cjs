@@ -41,7 +41,7 @@ async function render(page, data, { navigate = true } = {}) {
     window.addEventListener('message', received);
     window.postMessage({ type: 'render', model }, location.origin);
   }), model);
-  await expect(page.locator('#nodes > .node')).toHaveCount(model.data?.nodes?.length || 0);
+  await expect(page.locator('#nodes > .node, #groups > .node')).toHaveCount(model.data?.nodes?.length || 0);
 }
 
 async function drag(page, id, dx, dy) {
@@ -218,4 +218,114 @@ test('snapping works through a zoomed viewport using real pointer coordinates', 
   const radius = await page.locator('#snap-guides circle').first().getAttribute('r');
   expect(Number(radius) * zoom).toBeCloseTo(3);
   await page.mouse.up();
+});
+
+test('moves preserve root and underscore extension properties, including enrichment collisions', async ({ page }) => {
+  const data = { _plugin: { enabled: true }, nodes: [{ ...item('a', 0, 0), _thirdParty: 3, _fileHtml: 'original' }], edges: [] };
+  await render(page, data);
+  await drag(page, 'a', 30, 20);
+  await page.mouse.up();
+  const saved = await savedCanvas(page);
+  expect(saved._plugin).toEqual(data._plugin);
+  expect(saved.nodes[0]._thirdParty).toBe(3);
+  expect(saved.nodes[0]._fileHtml).toBe('original');
+});
+
+test('invalid replacement cancels pending edits and cannot create or save stale nodes', async ({ page }) => {
+  await render(page, { nodes: [item('a', 0, 0)] });
+  await node(page, 'a').dblclick();
+  await page.locator('textarea').fill('pending');
+  await render(page, '{broken', { navigate: false });
+  await page.mouse.dblclick(500, 500);
+  await expect(page.locator('textarea')).toHaveCount(0);
+  await page.waitForTimeout(450);
+  expect(await page.evaluate(() => window.bridgeMessages.filter(m => m.type === 'updateCanvas'))).toHaveLength(0);
+});
+
+test('standalone headings and fenced code render as Markdown', async ({ page }) => {
+  await render(page, { nodes: [{ ...item('a', 0, 0, 300, 200), text: '# Heading\n\n```js\nconst x = 1;\n```' }] });
+  await expect(node(page, 'a').locator('h1')).toHaveText('Heading');
+  await expect(node(page, 'a').locator('pre')).toContainText('const x = 1');
+});
+
+test('Ctrl and Cmd clicks open real inline links and URL cards', async ({ page }) => {
+  await render(page, { nodes: [{ ...item('a', 0, 0, 240, 100), text: '[Example](https://example.com)' }, { ...item('b', 300, 0), type: 'link', url: 'https://obsidian.md' }] });
+  await node(page, 'a').locator('a').click({ modifiers: ['Meta'] });
+  // macOS reserves native Ctrl-click for the context menu; exercise the Windows/Linux click branch directly too.
+  await node(page, 'a').locator('a').dispatchEvent('click', { ctrlKey: true, bubbles: true });
+  await node(page, 'b').click({ modifiers: ['Meta'] });
+  await expect.poll(() => page.evaluate(() => window.bridgeMessages.filter(m => m.type === 'openExternal').map(m => m.href))).toEqual(['https://example.com', 'https://example.com', 'https://obsidian.md']);
+});
+
+test('plain text, URL and native canvas clipboard payloads create cards', async ({ page }) => {
+  await render(page, {});
+  for (const text of ['Plain text', 'https://example.com', JSON.stringify({ nodes: [item('native', 0, 0)], edges: [] })]) {
+    await page.evaluate(text => window.postMessage({ type: 'clipboardContent', text }, location.origin), text);
+  }
+  await expect(page.locator('#nodes > .node')).toHaveCount(3);
+  const saved = await savedCanvas(page);
+  expect(saved.nodes.map(n => n.type)).toEqual(['text', 'link', 'text']);
+});
+
+test('moving outer groups carries nested groups; deleting groups removes their connections', async ({ page }) => {
+  const group = { id: 'outer', type: 'group', x: 0, y: 0, width: 500, height: 400, label: 'Outer' };
+  await render(page, { nodes: [group, { ...group, id: 'inner', x: 40, y: 40, width: 250, height: 200 }, item('child', 80, 100)], edges: [{ id: 'e', fromNode: 'outer', toNode: 'child' }] });
+  const box = await node(page, 'outer').boundingBox();
+  await page.mouse.move(box.x + 100, box.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 160, box.y + 75, { steps: 6 });
+  await page.mouse.up();
+  const saved = await savedCanvas(page);
+  expect(saved.nodes.find(n => n.id === 'inner')).toMatchObject({ x: 100, y: 110 });
+  const moved = await node(page, 'outer').boundingBox();
+  await page.mouse.click(moved.x + 100, moved.y + 5);
+  await expect(node(page, 'outer')).toHaveClass(/node-selected/);
+  await page.keyboard.press('Delete');
+  await expect(page.locator('.edge-group')).toHaveCount(0);
+  await expect.poll(async () => (await page.evaluate(() => window.bridgeMessages.filter(m => m.type === 'updateCanvas').at(-1).data)).edges.length).toBe(0);
+});
+
+test('incoming external additions and disjoint fields survive active typing', async ({ page }) => {
+  await render(page, { nodes: [item('a', 0, 0, 200, 100)] });
+  await node(page, 'a').dblclick();
+  await page.locator('textarea').fill('Local draft');
+  await page.evaluate(data => window.postMessage({ type: 'render', model: { data, sourceData: data } }, location.origin), { nodes: [{ ...item('a', 0, 0, 200, 100), color: '4' }, item('external', 300, 300)] });
+  await page.locator('textarea').press('Control+Enter');
+  const saved = await savedCanvas(page);
+  expect(saved.nodes.find(n => n.id === 'a')).toMatchObject({ text: 'Local draft', color: '4' });
+  expect(saved.nodes.find(n => n.id === 'external')).toBeTruthy();
+});
+
+test('same-field external conflicts preserve draft and offer explicit recovery', async ({ page }) => {
+  await render(page, { nodes: [item('a', 0, 0, 200, 100)] });
+  await node(page, 'a').dblclick();
+  await page.locator('textarea').fill('Local draft');
+  await page.evaluate(data => window.postMessage({ type: 'render', model: { data, sourceData: data } }, location.origin), { nodes: [{ ...item('a', 0, 0, 200, 100), text: 'Remote draft' }] });
+  await expect(page.locator('#status')).toContainText('Your draft is preserved');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('webviewState')).recoveryDraft.nodes[0].text)).toBe('Local draft');
+  await page.waitForTimeout(450);
+  expect(await page.evaluate(() => window.bridgeMessages.filter(m => m.type === 'updateCanvas'))).toHaveLength(0);
+});
+
+test('selected long cards scroll without panning the viewport', async ({ page }) => {
+  await render(page, { nodes: [{ ...item('a', 0, 0, 300, 150), text: Array.from({ length: 40 }, (_, i) => '- [ ] Item ' + i).join('\n') }] });
+  await node(page, 'a').click();
+  const before = await page.locator('#stage').getAttribute('style');
+  await node(page, 'a').hover();
+  await page.mouse.wheel(0, 200);
+  await expect.poll(() => node(page, 'a').locator('.node-preview').evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await page.locator('#stage').getAttribute('style')).toBe(before);
+});
+
+test('imported cross-type node draw order follows the JSON array', async ({ page }) => {
+  const card = item('card', 0, 0, 200, 150);
+  const group = { id: 'group', type: 'group', label: 'Overlay', x: 0, y: 0, width: 200, height: 150 };
+  await render(page, { nodes: [card, group] });
+  const hit = () => page.evaluate(() => {
+    const box = document.querySelector('[data-node-id="card"]').getBoundingClientRect();
+    return document.elementFromPoint(box.x + 80, box.y + 80).closest('.node').dataset.nodeId;
+  });
+  expect(await hit()).toBe('group');
+  await render(page, { nodes: [group, card] }, { navigate: false });
+  expect(await hit()).toBe('card');
 });

@@ -1,7 +1,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { CanvasData, WebviewToExtensionMessage } from './types';
-import { buildModel } from './modelBuilder';
+import { buildModel, canvasValidationError } from './modelBuilder';
 import { getWebviewHtml } from './webviewHtml';
 
 export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProvider {
@@ -14,32 +14,66 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     webviewPanel: vscode.WebviewPanel,
     _token: vscode.CancellationToken,
   ): Promise<void> {
-    // Save-loop prevention state
-    let isSaving = false;
-    let lastSaveTime = 0;
-    const SAVE_COOLDOWN_MS = 300;
+    const sync = require('../media/canvas-sync.js') as { merge(base: CanvasData, local: CanvasData, remote: CanvasData): { data: CanvasData; conflicts: string[] } };
+    const snapshots = new Map<number, CanvasData>();
+    let disposed = false;
+    let expectedContent: string | undefined;
+    let saveQueue = Promise.resolve();
+    let renderSequence = 0;
+    let flushSequence = 0;
+    const flushWaiters = new Map<number, () => void>();
+    const referencedPaths = new Set<string>();
+    const referencedBasenames = new Set<string>();
 
-    const updateWebview = async (): Promise<void> => {
-      const model = await buildModel(document, webviewPanel.webview);
-      await webviewPanel.webview.postMessage({ type: 'render', model });
+    const updateWebview = async (type = 'render', requestId?: number, reason?: string): Promise<void> => {
+      const sequence = ++renderSequence;
+      const version = document.version;
+      const text = document.getText();
+      // buildModel must read the captured source, never a later document revision.
+      const snapshot = { uri: document.uri, getText: () => text } as vscode.TextDocument;
+      const model = await buildModel(snapshot, webviewPanel.webview);
+      if (disposed) return;
+      if (document.version !== version) { if (type !== 'render') await updateWebview(type, requestId, reason); return; }
+      if (type === 'render' && sequence !== renderSequence) return;
+      if (model.data) {
+        referencedPaths.clear(); referencedBasenames.clear();
+        for (const node of model.data.nodes || []) {
+          if (typeof node._filePath === 'string') referencedPaths.add(node._filePath);
+          if (Array.isArray(node._debugSearch)) for (const candidate of node._debugSearch) referencedPaths.add(candidate);
+          if (typeof node.file === 'string') referencedBasenames.add(path.basename(node.file));
+        }
+      }
+      if (model.sourceData) snapshots.set(version, model.sourceData);
+      while (snapshots.size > 100) snapshots.delete(snapshots.keys().next().value!);
+      await webviewPanel.webview.postMessage({ type, model, version, requestId, reason });
     };
 
-    const saveCanvas = async (data: CanvasData): Promise<void> => {
-      isSaving = true;
-      try {
-        const content = JSON.stringify(data, null, '\t');
-        const edit = new vscode.WorkspaceEdit();
-        edit.replace(
-          document.uri,
-          new vscode.Range(0, 0, document.lineCount, 0),
-          content,
-        );
-        await vscode.workspace.applyEdit(edit);
-        lastSaveTime = Date.now();
-      } finally {
-        // Reset after cooldown so external changes can still trigger re-render
-        setTimeout(() => { isSaving = false; }, SAVE_COOLDOWN_MS);
+    const saveCanvas = async (message: any): Promise<void> => {
+      if (disposed) return;
+      const base = snapshots.get(message.baseVersion);
+      let remote: CanvasData;
+      try { remote = JSON.parse(document.getText().trim() || '{}'); } catch { await updateWebview('saveRejected', message.requestId); return; }
+      if (!base || !remote || typeof remote !== 'object' || Array.isArray(remote)) {
+        await updateWebview('saveRejected', message.requestId, 'Unknown or invalid document revision');
+        return;
       }
+      const merged = sync.merge(base, message.data, remote);
+      if (merged.conflicts.length) {
+        await updateWebview('saveRejected', message.requestId, merged.conflicts.join(', '));
+        return;
+      }
+      const content = JSON.stringify(merged.data, null, '\t');
+      const validationError = canvasValidationError(merged.data);
+      if (validationError) { await updateWebview('saveRejected', message.requestId, validationError); return; }
+      if (content !== document.getText()) {
+        const edit = new vscode.WorkspaceEdit();
+        edit.replace(document.uri, new vscode.Range(0, 0, document.lineCount, 0), content);
+        expectedContent = content;
+        let success: boolean;
+        try { success = await vscode.workspace.applyEdit(edit); } finally { expectedContent = undefined; }
+        if (!success) { await updateWebview('saveRejected', message.requestId, 'Workspace edit failed'); return; }
+      }
+      await updateWebview('saved', message.requestId);
     };
 
     // Configure webview resource roots
@@ -58,6 +92,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     // Handle messages from the webview
     webviewPanel.webview.onDidReceiveMessage(
       async (message: any) => {
+        if (message.type === 'flushComplete') { flushWaiters.get(message.requestId)?.(); return; }
         if (message.type === 'ready') {
           await webviewPanel.webview.postMessage({
             type: 'snappingChanged',
@@ -66,8 +101,9 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
           updateWebview();
           return;
         }
-        if (message.type === 'updateCanvas') {
-          saveCanvas(message.data);
+        if (message.type === 'updateCanvas' || message.type === 'saveDocument') {
+          saveQueue = saveQueue.then(() => saveCanvas(message)).catch(() => updateWebview('saveRejected', message.requestId, 'Unable to save canvas'));
+          if (message.type === 'saveDocument') void saveQueue.then(() => document.save());
           return;
         }
         if (message.type === 'clipboardCopy') {
@@ -85,10 +121,27 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
 
     // Re-render on document changes (but not our own saves)
     const changeSub = vscode.workspace.onDidChangeTextDocument((e) => {
-      if (e.document.uri.toString() !== document.uri.toString()) return;
-      if (isSaving || Date.now() - lastSaveTime < SAVE_COOLDOWN_MS) return;
-      updateWebview();
+      if (e.document.uri.toString() !== document.uri.toString()) { void updateWebview(); return; }
+      if (expectedContent !== undefined && document.getText() === expectedContent) return;
+      void updateWebview();
     });
+
+    const saveSub = vscode.workspace.onWillSaveTextDocument?.((event) => {
+      if (event.document.uri.toString() !== document.uri.toString()) return;
+      const requestId = ++flushSequence;
+      const flushed = new Promise<void>((resolve) => {
+        const timeout = setTimeout(() => { flushWaiters.delete(requestId); resolve(); }, 1000);
+        flushWaiters.set(requestId, () => { clearTimeout(timeout); flushWaiters.delete(requestId); resolve(); });
+      });
+      void webviewPanel.webview.postMessage({ type: 'flushRequest', requestId });
+      event.waitUntil(flushed.then(() => saveQueue).then(() => []));
+    });
+    const watchers = vscode.workspace.createFileSystemWatcher ? [baseDirUri, ...workspaceRoots].map((root) => {
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**/*'));
+      const refresh = (uri: vscode.Uri): void => { if (referencedPaths.has(uri.fsPath) || referencedBasenames.has(path.basename(uri.fsPath))) void updateWebview(); };
+      watcher.onDidChange(refresh); watcher.onDidCreate(refresh); watcher.onDidDelete(refresh);
+      return watcher;
+    }) : [];
 
     const configSub = vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('obsidianCanvas.snapping')) {
@@ -100,8 +153,12 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     });
 
     webviewPanel.onDidDispose(() => {
+      disposed = true;
       changeSub.dispose();
       configSub.dispose();
+      saveSub?.dispose();
+      watchers.forEach((watcher) => watcher.dispose());
+      flushWaiters.forEach((resolve) => resolve());
     });
 
     // Set HTML last — the webview script sends a 'ready' message

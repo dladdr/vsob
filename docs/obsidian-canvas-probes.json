@@ -1,0 +1,128 @@
+[
+  {
+    "id": "Q01",
+    "probe": "Move a node with root metadata and underscore-prefixed node data",
+    "observed": {
+      "rootMetadataRetained": false,
+      "underscoreNodeFieldRetained": false,
+      "ordinaryNodeFieldRetained": true
+    }
+  },
+  {
+    "id": "Q02",
+    "probe": "Render standalone heading and fenced code text cards",
+    "observed": {
+      "headingElementCount": 0,
+      "codeBlockCount": 0,
+      "text": "# Heading\n\nParagraph\n```js\nconst n = 1;\n```"
+    }
+  },
+  {
+    "id": "Q03",
+    "probe": "Valid canvas becomes invalid, then double-click its empty area",
+    "observed": {
+      "editableDespiteError": true,
+      "emittedNodeIds": [
+        "old",
+        "a1c4ff9e6d25819a782111adb3b24e2f"
+      ],
+      "staleOriginalNodeIncluded": true
+    }
+  },
+  {
+    "id": "Q04",
+    "probe": "External model arrives during text editing, then finish local edit",
+    "observed": {
+      "savedText": "Local edit",
+      "externalTextRetained": false,
+      "externalAddedNodeRetained": false
+    }
+  },
+  {
+    "id": "Q05",
+    "probe": "Ctrl-click an inline Markdown hyperlink using real hit testing",
+    "observed": {
+      "openExternalMessages": 0,
+      "pointerEvents": "none"
+    }
+  },
+  {
+    "id": "Q06",
+    "probe": "Ctrl-click a native link card using real hit testing",
+    "observed": {
+      "openExternalMessages": 0,
+      "displayedText": "https://obsidian.md\nNot supported"
+    }
+  },
+  {
+    "id": "Q07",
+    "probe": "Extension bridge returns a plain-text clipboard payload",
+    "observed": {
+      "newCardsCreated": 0
+    }
+  },
+  {
+    "id": "Q08",
+    "probe": "Build a model from valid JSON null instead of a canvas object",
+    "observed": {
+      "httpStatus": 500,
+      "body": "TypeError: Cannot read properties of null (reading 'nodes')"
+    }
+  },
+  {
+    "id": "Q09",
+    "probe": "Drag the outer group containing an inner group and a card",
+    "observed": {
+      "positions": [
+        {
+          "id": "outer",
+          "x": 60,
+          "y": 70
+        },
+        {
+          "id": "inner",
+          "x": 40,
+          "y": 40
+        },
+        {
+          "id": "child",
+          "x": 140,
+          "y": 170
+        }
+      ]
+    }
+  },
+  {
+    "id": "Q10",
+    "probe": "Delete a group with an imported connection",
+    "observed": {
+      "nodeIds": [
+        "card"
+      ],
+      "edges": [
+        {
+          "id": "edge",
+          "fromNode": "group",
+          "toNode": "card"
+        }
+      ],
+      "visibleEdgeElements": 1
+    }
+  },
+  {
+    "id": "Q11",
+    "probe": "Ctrl-click an enriched Markdown file card",
+    "observed": {
+      "openFileMessages": 0
+    }
+  },
+  {
+    "id": "Q12",
+    "probe": "Wheel over the overflowing content of a selected card",
+    "observed": {
+      "overflow": true,
+      "contentScrollTop": 0,
+      "viewportPanned": true
+    }
+  }
+]

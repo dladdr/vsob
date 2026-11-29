@@ -15,6 +15,7 @@ export function getWebviewHtml(
   const styleUri = webview.asWebviewUri(
     vscode.Uri.joinPath(extensionUri, 'media', 'main.css'),
   );
+  const syncUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "media", "canvas-sync.js"));
   const nonce = getNonce();
   const snappingUri = webview.asWebviewUri(
     vscode.Uri.joinPath(extensionUri, 'media', 'snapping.js'),
@@ -44,6 +45,7 @@ export function getWebviewHtml(
       <svg id="snap-guides" aria-hidden="true"></svg>
     </div>
   </div>
+  <script nonce="${nonce}" src="${syncUri}"></script>
   <script nonce="${nonce}" src="${snappingUri}"></script>
   <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>

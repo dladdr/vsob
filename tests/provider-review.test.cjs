@@ -1,0 +1,167 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { test } = require('node:test');
+const root = path.resolve(__dirname, '..');
+const card = (id, text = id) => ({ id, type: 'text', text, x: 0, y: 0, width: 100, height: 100 });
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+async function harness(initial, options = {}) {
+  let text = JSON.stringify(initial);
+  let receive, change, dispose, willSave, flushDraft;
+  const messages = [];
+  const uri = { fsPath: '/workspace/test.canvas', toString: () => 'file:///workspace/test.canvas' };
+  const document = { uri, version: 1, getText: () => text, get lineCount() { return text.split('\n').length; } };
+  function external(data) {
+    text = typeof data === 'string' ? data : JSON.stringify(data);
+    document.version++;
+    change({ document });
+  }
+  const vscode = {
+    Uri: { file: p => ({ fsPath: p }), joinPath: (u, ...p) => ({ fsPath: path.join(u.fsPath, ...p) }) },
+    Range: class { constructor(...args) { this.args = args; } },
+    WorkspaceEdit: class { replace(_uri, _range, content) { this.content = content; } },
+    workspace: {
+      workspaceFolders: [],
+      getConfiguration: () => ({ get: (_name, fallback) => fallback }),
+      onDidChangeTextDocument: callback => { change = callback; return { dispose() {} }; },
+      onDidChangeConfiguration: () => ({ dispose() {} }),
+      onWillSaveTextDocument: callback => { willSave = callback; return { dispose() {} }; },
+      applyEdit: async edit => {
+        if (options.applyFailure === 'throw') throw new Error('review failure');
+        if (options.applyFailure === 'false') return false;
+        text = edit.content;
+        document.version++;
+        change({ document });
+        return true;
+      },
+    },
+  };
+  const modules = new Map();
+  function load(filename) {
+    if (modules.has(filename)) return modules.get(filename).exports;
+    const module = { exports: {} };
+    modules.set(filename, module);
+    vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
+      module, exports: module.exports, Buffer, console, setTimeout, clearTimeout,
+      require(name) {
+        if (name === 'vscode') return vscode;
+        if (name === './webviewHtml') return { getWebviewHtml: () => '<html></html>' };
+        if (name === './modelBuilder' && options.delayedModels) {
+          const actual = load(path.join(root, 'out/modelBuilder.js'));
+          return { ...actual, async buildModel(snapshot, webview) {
+            const model = await actual.buildModel(snapshot, webview);
+            if (snapshot.getText().includes('slow-model')) await options.delayedModels;
+            return model;
+          } };
+        }
+        if (name.startsWith('.')) return load(path.resolve(path.dirname(filename), name + (path.extname(name) ? '' : '.js')));
+        return require(name);
+      },
+    }, { filename });
+    return module.exports;
+  }
+  const { ObsidianCanvasEditorProvider } = load(path.join(root, 'out/editorProvider.js'));
+  await new ObsidianCanvasEditorProvider({ extensionUri: { fsPath: root } }).resolveCustomTextEditor(document, {
+    webview: { onDidReceiveMessage: cb => { receive = cb; }, postMessage: async m => {
+      messages.push(m);
+      if (m.type === 'flushRequest') {
+        if (flushDraft) await receive({ type: 'updateCanvas', data: flushDraft, requestId: 900, baseVersion: document.version });
+        await receive({ type: 'flushComplete', requestId: m.requestId });
+      }
+      return true;
+    } },
+    onDidDispose: cb => { dispose = cb; },
+  }, {});
+  async function until(predicate) {
+    for (let i = 0; i < 100; i++) { if (predicate()) return; await tick(); }
+    assert.fail('provider did not produce expected message');
+  }
+  async function ready() { await receive({ type: 'ready' }); await until(() => messages.some(m => m.type === 'render')); }
+  async function send(data, requestId = 1, baseVersion = 1) {
+    await receive({ type: 'updateCanvas', data, requestId, baseVersion });
+    await until(() => messages.some(m => m.requestId === requestId));
+    return messages.find(m => m.requestId === requestId);
+  }
+  async function participantSave(data) {
+    flushDraft = data;
+    const waits = [];
+    willSave({ document, waitUntil: promise => waits.push(promise) });
+    await Promise.all(waits);
+  }
+  return { document, messages, external, ready, send, receive, until, participantSave, dispose: () => dispose(), data: () => JSON.parse(text) };
+}
+
+test('provider merges a stale-base independent edit and delivers immediate undo and redo', async () => {
+  const base = { nodes: [card('a')], edges: [], metadata: 'keep' };
+  const h = await harness(base);
+  await h.ready();
+  const remote = { ...base, nodes: [card('a'), card('remote')] };
+  h.external(remote);
+  const local = { ...base, nodes: [card('a', 'local text')] };
+  const ack = await h.send(local);
+  assert.equal(ack.type, 'saved');
+  assert.equal(h.data().nodes.length, 2);
+  assert.equal(h.data().nodes[0].text, 'local text');
+  h.external(remote); // Undo immediately, without waiting out a cooldown.
+  await h.until(() => h.messages.some(m => m.type === 'render' && m.version === h.document.version));
+  assert.equal(h.messages.at(-1).model.sourceData.nodes[0].text, 'a');
+  h.external({ ...remote, nodes: [card('a', 'local text'), card('remote')] });
+  await h.until(() => h.messages.some(m => m.type === 'render' && m.version === h.document.version));
+  assert.equal(h.messages.at(-1).model.sourceData.nodes[0].text, 'local text');
+});
+
+test('provider rejects same-field conflict and leaves the current document intact', async () => {
+  const h = await harness({ nodes: [card('a')], edges: [] });
+  await h.ready();
+  h.external({ nodes: [card('a', 'remote')], edges: [] });
+  const ack = await h.send({ nodes: [card('a', 'local')], edges: [] });
+  assert.equal(ack.type, 'saveRejected');
+  assert.equal(h.data().nodes[0].text, 'remote');
+});
+
+for (const applyFailure of ['false', 'throw']) {
+  test(`provider reports applyEdit ${applyFailure} without a false success acknowledgement`, async () => {
+    const h = await harness({ nodes: [card('a')], edges: [] }, { applyFailure });
+    await h.ready();
+    const ack = await h.send({ nodes: [card('a', 'changed')], edges: [] });
+    assert.equal(ack.type, 'saveRejected');
+    assert.equal(h.document.version, 1);
+    assert.equal(h.data().nodes[0].text, 'a');
+    assert.equal(h.messages.some(m => m.type === 'saved'), false);
+  });
+}
+
+test('provider discards a slow obsolete model build', async () => {
+  let resolve;
+  const delayedModels = new Promise(r => { resolve = r; });
+  const h = await harness({ nodes: [card('slow-model')], edges: [] }, { delayedModels });
+  await h.receive({ type: 'ready' });
+  h.external({ nodes: [card('new-model')], edges: [] });
+  await h.until(() => h.messages.some(m => m.type === 'render' && m.version === 2));
+  resolve();
+  await tick();
+  assert.equal(h.messages.filter(m => m.type === 'render').length, 1);
+  assert.equal(h.messages.at(-1).version, 2);
+});
+
+test('provider does not save a merged graph containing a dangling edge', async () => {
+  const base = { nodes: [card('a'), card('b')], edges: [] };
+  const h = await harness(base);
+  await h.ready();
+  const remote = { ...base, edges: [{ id: 'edge', fromNode: 'a', toNode: 'b' }] };
+  h.external(remote);
+  const ack = await h.send({ nodes: [card('a')], edges: [] });
+  assert.equal(ack.type, 'saveRejected');
+  assert.deepEqual(h.data(), remote);
+});
+
+test('save participant waits for active draft flush and its workspace edit', async () => {
+  const h = await harness({ nodes: [card('a')], edges: [] });
+  await h.ready();
+  const draft = { nodes: [card('a', 'latest active typing')], edges: [] };
+  await h.participantSave(draft);
+  assert.deepEqual(h.data(), draft, 'the data is applied before the save participant completes');
+  assert.equal(h.messages.find(m => m.requestId === 900).type, 'saved');
+});

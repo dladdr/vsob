@@ -89,6 +89,15 @@
   var edgeToolbarEl = null;
   var edgeColorPickerEl = null;
   var saveTimeout = null;
+  var sourceData = null;
+  var importedNodeSources = new Map();
+  var documentVersion = null;
+  var inFlight = null;
+  var requestSequence = 0;
+  var syncConflict = false;
+  var pendingRefresh = false;
+  var flushRequestId = null;
+  var saveDocumentPending = false;
   var svgDefs = null;
   var markerCache = new Map();
 
@@ -104,6 +113,17 @@
     };
   }
 
+  function assignOwn(target) {
+    for (var i = 1; i < arguments.length; i++) {
+      if (!arguments[i]) continue;
+      var source = arguments[i];
+      Object.keys(source).forEach(function(key) {
+        Object.defineProperty(target, key, { value: source[key], enumerable: true, writable: true, configurable: true });
+      });
+    }
+    return target;
+  }
+
   function generateId() {
     var arr = new Uint8Array(16);
     crypto.getRandomValues(arr);
@@ -114,24 +134,71 @@
   // Save
   // -----------------------------------------------------------------------
 
-  function scheduleSave() {
-    if (saveTimeout) clearTimeout(saveTimeout);
-    saveTimeout = setTimeout(function() {
-      if (!canvasData) return;
-      var clean = {
-        nodes: canvasData.nodes.map(stripEnrichment),
-        edges: canvasData.edges.map(stripEnrichment),
-      };
-      vscodeApi.postMessage({ type: 'updateCanvas', data: clean });
-    }, SAVE_DEBOUNCE_MS);
+  function cleanCanvas() {
+    if (!canvasData) return null;
+    var clean = assignOwn({}, canvasData);
+    clean.nodes = canvasData.nodes.map(function(n) { return stripEnrichment(n, 'nodes'); });
+    clean.edges = canvasData.edges.map(function(n) { return stripEnrichment(n, 'edges'); });
+    return clean;
   }
 
-  function stripEnrichment(obj) {
+  function scheduleSave() {
+    if (syncConflict) { vscodeApi.setState(assignOwn({}, vscodeApi.getState() || {}, { recoveryDraft: cleanCanvas() })); return; }
+    if (saveTimeout) clearTimeout(saveTimeout);
+    saveTimeout = setTimeout(flushSave, SAVE_DEBOUNCE_MS);
+    if (pendingRefresh && mode === 'idle') refreshMergedCanvas();
+  }
+
+  function flushSave(saveDocument) {
+    if (saveDocument === true) saveDocumentPending = true;
+    saveTimeout = null;
+    if (pendingRefresh && mode === 'idle' && !syncConflict) refreshMergedCanvas();
+    if (!canvasData || syncConflict || inFlight) return;
+    var clean = cleanCanvas();
+    if (JSON.stringify(clean) === JSON.stringify(sourceData) && !saveDocumentPending) return;
+    var requestId = ++requestSequence;
+    // Legacy/test bridges have no revision protocol; production sends a version.
+    if (documentVersion !== null) inFlight = { requestId: requestId, data: clean };
+    var type = saveDocumentPending ? 'saveDocument' : 'updateCanvas';
+    saveDocumentPending = false;
+    vscodeApi.postMessage({ type: type, data: clean, baseVersion: documentVersion, requestId: requestId });
+  }
+
+  function completeFlush() {
+    if (flushRequestId !== null && !inFlight) { vscodeApi.postMessage({ type: 'flushComplete', requestId: flushRequestId, conflict: syncConflict }); flushRequestId = null; }
+  }
+
+  var enrichmentKeys = new Set(['_filePath', '_fileUri', '_debugSearch', '_isImage', '_imageDataUri', '_imageMeta', '_fileError', '_isCanvas', '_canvasData', '_fileText', '_canvasError', '_fileHtml']);
+  function stripEnrichment(obj, collection) {
+    if (collection === 'edges') return assignOwn({}, obj);
+    var original = importedNodeSources.get(obj.id) || (sourceData && (sourceData.nodes || []).find(function(n) { return n.id === obj.id; }));
     var out = {};
-    for (var k in obj) {
-      if (k[0] !== '_' && obj.hasOwnProperty(k)) out[k] = obj[k];
-    }
+    Object.keys(obj).forEach(function(k) {
+      if (!enrichmentKeys.has(k)) Object.defineProperty(out, k, { value: obj[k], enumerable: true, writable: true, configurable: true });
+      else if (original && Object.prototype.hasOwnProperty.call(original, k)) out[k] = original[k];
+    });
     return out;
+  }
+
+  function showConflict(paths) {
+    syncConflict = true;
+    vscodeApi.setState(assignOwn({}, vscodeApi.getState() || {}, { recoveryDraft: cleanCanvas() }));
+    statusEl.textContent = 'Canvas changed elsewhere (' + paths.join(', ') + '). Your draft is preserved. ';
+    var recover = document.createElement('button');
+    recover.textContent = 'Copy draft';
+    recover.onclick = function() { vscodeApi.postMessage({ type: 'clipboardCopy', text: JSON.stringify(cleanCanvas(), null, 2) }); };
+    var reload = document.createElement('button');
+    reload.textContent = 'Load latest';
+    reload.onclick = function() { syncConflict = false; inFlight = null; stageEl.querySelectorAll('.node-text-editor, .group-label-editor, .edge-label-editor').forEach(function(el) { el.remove(); }); mode = 'idle'; vscodeApi.setState(assignOwn({}, vscodeApi.getState() || {}, { recoveryDraft: null })); renderCanvas({ data: sourceData, sourceData: sourceData }); };
+    statusEl.append(recover, reload);
+  }
+
+  function refreshMergedCanvas() {
+    pendingRefresh = false;
+    var current = canvasData;
+    var selected = Array.from(selectedNodeIds);
+    renderCanvas({ data: current, sourceData: sourceData });
+    selectNodes(selected.filter(function(id) { return !!findNode(id); }));
   }
 
   function findNode(id) {
@@ -146,6 +213,7 @@
   window.addEventListener('message', function(event) {
     var message = event.data;
     if (!message) return;
+    if (message.type === 'flushRequest') { flushRequestId = message.requestId; flushSave(); completeFlush(); return; }
     if (message.type === 'snappingChanged') {
       snappingEnabled = message.enabled;
       clearSnapGuides();
@@ -156,9 +224,87 @@
       doPaste(message.text);
       return;
     }
-    if (message.type !== 'render') return;
-    if (mode === 'editing' || mode === 'dragging' || mode === 'resizing' || mode === 'connecting') return;
-    renderCanvas(message.model);
+    if (message.type !== 'render' && message.type !== 'saved' && message.type !== 'saveRejected') return;
+    if (!message.model || message.model.error) {
+      if (saveTimeout) clearTimeout(saveTimeout);
+      saveTimeout = null;
+      inFlight = null;
+      var recoveryDraft = cleanCanvas();
+      if (recoveryDraft && JSON.stringify(recoveryDraft) !== JSON.stringify(sourceData)) vscodeApi.setState(assignOwn({}, vscodeApi.getState() || {}, { recoveryDraft: recoveryDraft }));
+      canvasData = null;
+      stageEl.querySelectorAll('.node-text-editor, .group-label-editor, .edge-label-editor').forEach(function(el) { el.remove(); });
+      mode = 'idle';
+      renderCanvas(message.model);
+      var stored = (vscodeApi.getState() || {}).recoveryDraft;
+      if (stored) { var copy = document.createElement('button'); copy.textContent = 'Copy draft'; copy.onclick = function() { vscodeApi.postMessage({ type: 'clipboardCopy', text: JSON.stringify(stored, null, 2) }); }; statusEl.appendChild(copy); }
+      completeFlush();
+      return;
+    }
+    if (typeof message.version === 'number' && documentVersion !== null && message.version < documentVersion) {
+      if (inFlight && message.requestId === inFlight.requestId) { inFlight = null; flushSave(); completeFlush(); }
+      return;
+    }
+    var incoming = message.model.sourceData || message.model.data;
+    var hadCanvas = !!canvasData;
+    var base = sourceData;
+    if (inFlight && message.requestId === inFlight.requestId) {
+      if (message.type === 'saved') base = inFlight.data;
+      inFlight = null;
+    }
+    var merged = canvasData && base ? window.CanvasSync.merge(base, cleanCanvas(), incoming) : { data: incoming, conflicts: [] };
+    sourceData = JSON.parse(JSON.stringify(incoming));
+    if (message.type === 'saved') (sourceData.nodes || []).forEach(function(n) { importedNodeSources.delete(n.id); });
+    if (typeof message.version === 'number') documentVersion = message.version;
+    var recoverable = (vscodeApi.getState() || {}).recoveryDraft;
+    if (!hadCanvas && recoverable) merged = { data: recoverable, conflicts: ['recovered draft'] };
+    // Recovery and delete/edit conflicts can retain raw nodes absent from the host snapshot.
+    // Keep their reserved-looking fields before adding preview enrichment.
+    var hostIds = new Set((sourceData.nodes || []).map(function(n) { return n.id; }));
+    (merged.data.nodes || []).forEach(function(n) {
+      if (!hostIds.has(n.id)) importedNodeSources.set(n.id, JSON.parse(JSON.stringify(n)));
+    });
+    // Carry enrichment onto merged raw fields, never onto the persistence snapshot.
+    var enriched = assignOwn({}, merged.data, { nodes: (merged.data.nodes || []).map(function(n) {
+      var hostNode = (message.model.data.nodes || []).find(function(v) { return v.id === n.id; });
+      var result = assignOwn({}, n);
+      if (hostNode) enrichmentKeys.forEach(function(key) { if (Object.prototype.hasOwnProperty.call(hostNode, key)) result[key] = hostNode[key]; });
+      return result;
+    }), edges: merged.data.edges || [] });
+    if (canvasData && mode === 'editing') {
+      stageEl.querySelectorAll('[data-edit-node-id], [data-edit-edge-id]').forEach(function(editor) {
+        var collection = editor.dataset.editEdgeId ? 'edges' : 'nodes';
+        var id = editor.dataset.editEdgeId || editor.dataset.editNodeId;
+        var before = canvasData[collection].find(function(n) { return n.id === id; });
+        var after = enriched[collection].find(function(n) { return n.id === id; });
+        var field = editor.dataset.editField;
+        function value(entity) { return entity && (entity[field] || (collection === 'edges' ? entity.text : '') || ''); }
+        if (before && !after) { editor.remove(); mode = 'idle'; return; }
+        if (before && after && value(before) !== value(after) && editor.acceptRemoteValue) editor.acceptRemoteValue(value(after));
+      });
+      ['nodes', 'edges'].forEach(function(collection) {
+        var previous = new Map(canvasData[collection].map(function(n) { return [n.id, n]; }));
+        enriched[collection] = enriched[collection].map(function(next) { var existing = previous.get(next.id); if (existing) { Object.keys(existing).forEach(function(key) { if (!Object.prototype.hasOwnProperty.call(next, key)) delete existing[key]; }); assignOwn(existing, next); return existing; } return next; });
+      });
+    }
+    if (syncConflict || merged.conflicts.length || message.type === 'saveRejected') {
+      canvasData = enriched;
+      showConflict(merged.conflicts.length ? merged.conflicts : ['save rejected']);
+      completeFlush();
+      return;
+    }
+    if (mode === 'dragging' || mode === 'resizing' || mode === 'connecting') {
+      dragState = null; resizeState = null;
+      if (connectState && connectState.tempPath) connectState.tempPath.remove();
+      connectState = null; mode = 'idle'; clearSnapGuides();
+    }
+    if (mode === 'editing') {
+      // Preserve object identities held by gesture/editor closures.
+      canvasData.nodes.forEach(function(n) { var next = enriched.nodes.find(function(v) { return v.id === n.id; }); if (next) assignOwn(n, next); });
+      enriched.nodes = enriched.nodes.map(function(n) { return findNode(n.id) || n; });
+      canvasData = enriched;
+      pendingRefresh = true;
+    } else renderCanvas({ data: enriched, sourceData: sourceData });
+    if (message.type === 'saved') { if (saveDocumentPending || flushRequestId !== null) { flushSave(); completeFlush(); } else scheduleSave(); }
   });
 
   vscodeApi.postMessage({ type: 'ready' });
@@ -178,6 +324,7 @@
     }
     if (event.button !== 0) return;
     var target = /** @type {HTMLElement} */ (event.target);
+    if ((event.ctrlKey || event.metaKey) && target.closest('a[href]')) return;
 
     // If editing, clicking outside the textarea should finish editing
     if (mode === 'editing') {
@@ -258,6 +405,8 @@
   });
 
   viewportEl.addEventListener('wheel', function(event) {
+    var scrollTarget = event.target.closest && event.target.closest('.node-preview, .node-content-wrap');
+    if (!(event.ctrlKey || event.metaKey) && scrollTarget && scrollTarget.scrollHeight > scrollTarget.clientHeight && selectedNodeIds.size > 0 && scrollTarget.closest('.node.node-selected')) return;
     event.preventDefault();
     if (event.ctrlKey || event.metaKey) {
       var zoomDelta = -event.deltaY * 0.01;
@@ -335,7 +484,7 @@
 
   // Ctrl+click for opening files/links (existing behavior)
   nodesEl.addEventListener('click', function(event) {
-    if (!event.ctrlKey) return;
+    if (!(event.ctrlKey || event.metaKey)) return;
     var target = /** @type {HTMLElement} */ (event.target);
     var anchor = target.closest('a[href]');
     if (anchor) {
@@ -676,6 +825,10 @@
     input.type = 'text';
     input.className = 'edge-label-editor';
     input.value = edge.label || edge.text || '';
+    var originalLabel = input.value;
+    input.dataset.editEdgeId = edge.id; input.dataset.editField = 'label';
+    input.acceptRemoteValue = function(value) { input.value = value; originalLabel = value; };
+    input.addEventListener('input', function() { edge.label = input.value; scheduleSave(); });
     input.style.left = mid.x + 'px';
     input.style.top = mid.y + 'px';
     stageEl.appendChild(input);
@@ -695,7 +848,7 @@
     input.addEventListener('blur', finish);
     input.addEventListener('keydown', function(e) {
       if (e.key === 'Enter') { input.removeEventListener('blur', finish); finish(); }
-      if (e.key === 'Escape') { input.removeEventListener('blur', finish); input.remove(); mode = 'idle'; selectEdge(edge.id); }
+      if (e.key === 'Escape') { input.value = originalLabel; input.removeEventListener('blur', finish); finish(); }
       e.stopPropagation();
     });
   }
@@ -887,10 +1040,10 @@
       }
     });
 
-    var selNodes = canvasData.nodes.filter(function(n) { return allIds.has(n.id); }).map(stripEnrichment);
+    var selNodes = canvasData.nodes.filter(function(n) { return allIds.has(n.id); }).map(function(n) { return stripEnrichment(n, 'nodes'); });
     var selEdges = canvasData.edges.filter(function(e) {
       return allIds.has(e.fromNode) && allIds.has(e.toNode);
-    }).map(stripEnrichment);
+    }).map(function(edge) { return stripEnrichment(edge, 'edges'); });
 
     return JSON.stringify({ _vsob: true, nodes: selNodes, edges: selEdges });
   }
@@ -898,6 +1051,10 @@
   // -----------------------------------------------------------------------
   // Clipboard via keydown — no VS Code keybindings, events reach webview
   // -----------------------------------------------------------------------
+
+  document.addEventListener('keydown', function(e) {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); flushSave(true); }
+  }, true);
 
   document.addEventListener('keydown', function(e) {
     if (!(e.metaKey || e.ctrlKey)) return;
@@ -930,8 +1087,12 @@
   function doPaste(text) {
     if (!canvasData) return;
     var parsed;
-    try { parsed = JSON.parse(text); } catch (_) { return; }
-    if (!parsed || !parsed._vsob || !Array.isArray(parsed.nodes) || parsed.nodes.length === 0) return;
+    try { parsed = JSON.parse(text); } catch (_) {}
+    if (!parsed || !Array.isArray(parsed.nodes) || parsed.nodes.length === 0) {
+      if (!text || !text.trim()) return;
+      parsed = { nodes: [{ id: generateId(), type: /^https?:\/\/\S+$/i.test(text.trim()) ? 'link' : 'text', text: text, url: text.trim(), x: 0, y: 0, width: 260, height: 160 }], edges: [] };
+    }
+    if (!parsed.nodes.every(function(n) { return n && typeof n.id === 'string' && ['text','link','file','group'].includes(n.type) && ['x','y','width','height'].every(function(k) { return Number.isFinite(n[k]); }); })) return;
 
     // Compute the bounding center of the copied nodes
     var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -956,19 +1117,20 @@
     var newNodes = parsed.nodes.map(function(n) {
       var newId = generateId();
       idMap[n.id] = newId;
-      return Object.assign({}, n, { id: newId, x: Math.round((n.x || 0) + dx), y: Math.round((n.y || 0) + dy) });
+      return assignOwn({}, n, { id: newId, x: Math.round((n.x || 0) + dx), y: Math.round((n.y || 0) + dy) });
     });
     var newEdges = (parsed.edges || []).map(function(e) {
       if (!idMap[e.fromNode] || !idMap[e.toNode]) return null;
-      return Object.assign({}, e, { id: generateId(), fromNode: idMap[e.fromNode], toNode: idMap[e.toNode] });
+      return assignOwn({}, e, { id: generateId(), fromNode: idMap[e.fromNode], toNode: idMap[e.toNode] });
     }).filter(Boolean);
 
     // Add to canvas
     newNodes.forEach(function(n) {
+      importedNodeSources.set(n.id, JSON.parse(JSON.stringify(n)));
       canvasData.nodes.push(n);
       var el = renderNode(n);
       el.dataset.nodeId = n.id;
-      if (n.type === 'group') groupsEl.appendChild(el); else nodesEl.appendChild(el);
+      nodesEl.appendChild(el);
       nodeElMap.set(n.id, el);
     });
     newEdges.forEach(function(e) {
@@ -1115,14 +1277,8 @@
     var toDelete = new Set(selectedNodeIds);
     deselectAll();
 
-    // Only remove edges connected to non-group deleted nodes
-    var nonGroupDeleted = new Set();
-    toDelete.forEach(function(id) {
-      var n = findNode(id);
-      if (n && n.type !== 'group') nonGroupDeleted.add(id);
-    });
-    var removedEdges = canvasData.edges.filter(function(e) { return nonGroupDeleted.has(e.fromNode) || nonGroupDeleted.has(e.toNode); });
-    canvasData.edges = canvasData.edges.filter(function(e) { return !nonGroupDeleted.has(e.fromNode) && !nonGroupDeleted.has(e.toNode); });
+    var removedEdges = canvasData.edges.filter(function(e) { return toDelete.has(e.fromNode) || toDelete.has(e.toNode); });
+    canvasData.edges = canvasData.edges.filter(function(e) { return !toDelete.has(e.fromNode) && !toDelete.has(e.toNode); });
     canvasData.nodes = canvasData.nodes.filter(function(n) { return !toDelete.has(n.id); });
 
     toDelete.forEach(function(id) {
@@ -1181,7 +1337,7 @@
 
     var el = renderNode(node);
     el.dataset.nodeId = node.id;
-    groupsEl.appendChild(el);
+    nodesEl.appendChild(el);
     nodeElMap.set(node.id, el);
 
     selectNode(node.id);
@@ -1214,7 +1370,7 @@
     var ids = [];
     var gx = groupNode.x, gy = groupNode.y, gx2 = gx + groupNode.width, gy2 = gy + groupNode.height;
     canvasData.nodes.forEach(function(n) {
-      if (n.id === groupNode.id || n.type === 'group') return;
+      if (n.id === groupNode.id) return;
       if (n.x >= gx && n.y >= gy && n.x + n.width <= gx2 && n.y + n.height <= gy2) {
         ids.push(n.id);
       }
@@ -1232,6 +1388,10 @@
     input.type = 'text';
     input.className = 'group-label-editor';
     input.value = node.label || '';
+    var originalLabel = input.value;
+    input.dataset.editNodeId = nodeId; input.dataset.editField = 'label';
+    input.acceptRemoteValue = function(value) { input.value = value; originalLabel = value; };
+    input.addEventListener('input', function() { node.label = input.value; scheduleSave(); });
     input.placeholder = 'Group name';
     input.style.left = node.x + 'px';
     input.style.top = (node.y - 4) + 'px';
@@ -1259,7 +1419,7 @@
     input.addEventListener('blur', finish);
     input.addEventListener('keydown', function(e) {
       if (e.key === 'Enter') { input.removeEventListener('blur', finish); finish(); }
-      if (e.key === 'Escape') { input.removeEventListener('blur', finish); input.remove(); mode = 'idle'; selectNode(nodeId); }
+      if (e.key === 'Escape') { input.value = originalLabel; input.removeEventListener('blur', finish); finish(); }
       e.stopPropagation();
     });
   }
@@ -1326,8 +1486,9 @@
     var snapped = snappingEnabled
       ? window.CanvasSnapping.snapMovement(canvasData.nodes, dragState.nodeStarts, dx, dy, scale)
       : { dx: dx, dy: dy, guides: [] };
-    dx = snapped.dx;
-    dy = snapped.dy;
+    dx = Math.round(snapped.dx);
+    dy = Math.round(snapped.dy);
+    if (dx !== snapped.dx || dy !== snapped.dy) snapped.guides = [];
     drawSnapGuides(snapped.guides);
 
     dragState.nodeStarts.forEach(function(start, id) {
@@ -1357,6 +1518,7 @@
     } else if (clickedId && !event.shiftKey) {
       selectNode(clickedId);
     }
+    if (pendingRefresh && !syncConflict) refreshMergedCanvas();
   }
 
   function clearSnapGuides() {
@@ -1548,6 +1710,7 @@
 
   function onConnectEnd(event) {
     if (!connectState) { mode = 'idle'; return; }
+    if (!findNode(connectState.fromNodeId)) { connectState.tempPath.remove(); connectState = null; mode = 'idle'; return; }
 
     var snap = findSnapTarget(event, connectState.fromNodeId);
 
@@ -1697,6 +1860,10 @@
     stageEl.appendChild(ta);
     ta.focus();
     ta.select();
+    var originalText = node.text || '';
+    ta.dataset.editNodeId = nodeId; ta.dataset.editField = 'text';
+    ta.acceptRemoteValue = function(value) { ta.value = value; originalText = value; };
+    ta.addEventListener('input', function() { node.text = ta.value; scheduleSave(); });
 
     function finish() {
       if (!ta.parentElement) return;
@@ -1724,7 +1891,7 @@
     document.addEventListener('mousedown', onMouseDownOutside, true);
 
     ta.addEventListener('keydown', function(e) {
-      if (e.key === 'Escape') { document.removeEventListener('mousedown', onMouseDownOutside, true); node.text = ta.value; ta.remove(); mode = 'idle'; selectNode(nodeId); scheduleSave(); }
+      if (e.key === 'Escape') { node.text = originalText; ta.value = originalText; document.removeEventListener('mousedown', onMouseDownOutside, true); finish(); }
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { document.removeEventListener('mousedown', onMouseDownOutside, true); finish(); }
       // Don't stop propagation for Cmd+C/V/X — let them bubble for native clipboard
       if (!((e.metaKey || e.ctrlKey) && (e.key === 'c' || e.key === 'x' || e.key === 'v' || e.key === 'a'))) {
@@ -1808,7 +1975,7 @@
     edgesEl.appendChild(svgDefs);
     statusEl.textContent = '';
 
-    if (!model || model.error) { statusEl.textContent = (model && model.error) || 'No data'; return; }
+    if (!model || model.error) { canvasData = null; statusEl.textContent = (model && model.error) || 'No data'; return; }
 
     var data = model.data || {};
     var nodes = Array.isArray(data.nodes) ? data.nodes : [];
@@ -1817,7 +1984,8 @@
     if (nodes.length === 0) { statusEl.textContent = 'Double-click to create a node'; }
 
     // Store local mutable copy
-    canvasData = { nodes: nodes.slice(), edges: edges.slice() };
+    canvasData = assignOwn({}, data, { nodes: nodes.slice(), edges: edges.slice() });
+    sourceData = model.sourceData || JSON.parse(JSON.stringify(data));
 
     var bounds = getBounds(nodes);
     var padding = 160;
@@ -1841,7 +2009,7 @@
       var node = nodes[i];
       var el = renderNode(node);
       el.dataset.nodeId = node.id;
-      if (node.type === 'group') groupsEl.appendChild(el); else nodesEl.appendChild(el);
+      nodesEl.appendChild(el);
       nodeElMap.set(node.id, el);
     }
 
@@ -1862,7 +2030,7 @@
 
   function applyTransform() {
     stageEl.style.transform = 'translate(' + (baseOffsetX + panX) + 'px, ' + (baseOffsetY + panY) + 'px) scale(' + scale + ')';
-    vscodeApi.setState(Object.assign({}, savedState, {
+    vscodeApi.setState(assignOwn({}, vscodeApi.getState() || {}, {
       viewport: { panX: panX, panY: panY, baseOffsetX: baseOffsetX, baseOffsetY: baseOffsetY, scale: scale },
     }));
   }
@@ -2324,7 +2492,7 @@
   function iconBug(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 9h12M6 15h12M12 6V3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';}
   function iconExample(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12l-2 8H8z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 11v5a2 2 0 0 0 4 0v-5" fill="none" stroke="currentColor" stroke-width="2"/></svg>';}
   function iconQuote(){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h6v6H7zM11 11l-2 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M13 7h6v6h-6zM17 11l-2 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';}
-  function shouldUseCustomMarkdown(text) { var l=text.split(/\r?\n/); for(var i=0;i<l.length;i++){var ln=l[i].trim(); if(ln.startsWith('> [!'))return true; if(ln.startsWith('>'))return true; if(/^[-*]\s+\[[ xX]\]\s+/.test(ln))return true; if(/^`[^`]+`$/.test(ln))return true; if(ln.includes('==')&&/==[^=]+==/.test(ln))return true; if(ln.startsWith('---')||ln.startsWith('***')||ln.startsWith('___'))return true; if(ln.includes('|')&&isTableSeparator((l[i+1]||'').trim()))return true; if(ln.startsWith('[^')||ln.includes('[^'))return true; } return false; }
+  function shouldUseCustomMarkdown(text) { var l=text.split(/\r?\n/); for(var i=0;i<l.length;i++){var ln=l[i].trim(); if (/^(#{1,6}\s|```|~~~|[-*+]\s|\d+[.)]\s)/.test(ln))return true; if(ln.startsWith('> [!'))return true; if(ln.startsWith('>'))return true; if(/^[-*]\s+\[[ xX]\]\s+/.test(ln))return true; if(/^`[^`]+`$/.test(ln))return true; if(ln.includes('==')&&/==[^=]+==/.test(ln))return true; if(ln.startsWith('---')||ln.startsWith('***')||ln.startsWith('___'))return true; if(ln.includes('|')&&isTableSeparator((l[i+1]||'').trim()))return true; if(ln.startsWith('[^')||ln.includes('[^'))return true; } return false; }
 
   // -----------------------------------------------------------------------
   // Mini canvas, file helpers
@@ -2332,9 +2500,9 @@
 
   function isCanvasFile(n){if(n&&n._isCanvas)return true;if(!n||typeof n.file!=='string')return false;return n.file.toLowerCase().endsWith('.canvas');}
   function getCanvasData(n){if(n&&n._canvasData)return n._canvasData;if(!n||typeof n._fileText!=='string')return null;try{return JSON.parse(n._fileText.replace(/^\uFEFF/,'').trimStart());}catch(_){return null;}}
-  function isImageFile(n){if(n&&n._isImage)return true;if(!n||typeof n.file!=='string')return false;return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(n.file);}
+  function isImageFile(n){if(n&&n._isImage)return true;if(!n||typeof n.file!=='string')return false;return /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(n.file);}
 
-  function renderMiniCanvas(cd,w,h){var wr=document.createElement('div');wr.className='mini-canvas';var ns=Array.isArray(cd.nodes)?cd.nodes:[],es=Array.isArray(cd.edges)?cd.edges:[];if(ns.length===0)return wr;var mn=ns.map(function(n){var sz=getMiniNodeSize(n);return Object.assign({},n,{_miniWidth:sz.w,_miniHeight:sz.h});});var bounds=getMiniBounds(mn);var pad=24,vw=Math.max(1,bounds.maxX-bounds.minX),vh=Math.max(1,bounds.maxY-bounds.minY),sc=Math.min((w-pad)/vw,(h-pad)/vh),ox=-bounds.minX*sc+pad/2,oy=-bounds.minY*sc+pad/2;var svg=svgEl('svg');svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.setAttribute('width',String(w));svg.setAttribute('height',String(h));svg.classList.add('mini-canvas-svg');var nm=new Map();mn.forEach(function(n){nm.set(n.id,n);});es.forEach(function(e){var f=nm.get(e.fromNode),t=nm.get(e.toNode);if(!f||!t)return;var s1=getMiniAnchor(f,e.fromSide||'right'),e1=getMiniAnchor(t,e.toSide||'left'),p=svgEl('path'),s={x:s1.x*sc+ox,y:s1.y*sc+oy},ee={x:e1.x*sc+ox,y:e1.y*sc+oy},ddx=Math.max(20,Math.abs(ee.x-s.x)*0.4),ddy=Math.max(20,Math.abs(ee.y-s.y)*0.2);var c1={x:s.x+(e.fromSide==='left'?-ddx:e.fromSide==='right'?ddx:0),y:s.y+(e.fromSide==='top'?-ddy:e.fromSide==='bottom'?ddy:0)},c2={x:ee.x+(e.toSide==='left'?-ddx:e.toSide==='right'?ddx:0),y:ee.y+(e.toSide==='top'?-ddy:e.toSide==='bottom'?ddy:0)};p.setAttribute('d','M '+s.x+' '+s.y+' C '+c1.x+' '+c1.y+' '+c2.x+' '+c2.y+' '+ee.x+' '+ee.y);p.setAttribute('class','mini-edge');var mc=resolveMiniColor(e.color);if(mc)p.setAttribute('stroke',mc);svg.appendChild(p);});mn.forEach(function(n){var r=svgEl('rect'),rw=Math.max(14,(n._miniWidth||100)*sc),rh=Math.max(10,(n._miniHeight||40)*sc);r.setAttribute('x',String((n.x||0)*sc+ox));r.setAttribute('y',String((n.y||0)*sc+oy));r.setAttribute('rx','6');r.setAttribute('ry','6');r.setAttribute('width',String(rw));r.setAttribute('height',String(rh));r.setAttribute('class','mini-node color-'+(n.color||'0'));var mc=resolveMiniColor(n.color);if(mc){r.setAttribute('fill',mc);r.setAttribute('stroke',mc);}svg.appendChild(r);});wr.appendChild(svg);return wr;}
+  function renderMiniCanvas(cd,w,h){var wr=document.createElement('div');wr.className='mini-canvas';var ns=Array.isArray(cd.nodes)?cd.nodes:[],es=Array.isArray(cd.edges)?cd.edges:[];if(ns.length===0)return wr;var mn=ns.map(function(n){var sz=getMiniNodeSize(n);return assignOwn({},n,{_miniWidth:sz.w,_miniHeight:sz.h});});var bounds=getMiniBounds(mn);var pad=24,vw=Math.max(1,bounds.maxX-bounds.minX),vh=Math.max(1,bounds.maxY-bounds.minY),sc=Math.min((w-pad)/vw,(h-pad)/vh),ox=-bounds.minX*sc+pad/2,oy=-bounds.minY*sc+pad/2;var svg=svgEl('svg');svg.setAttribute('viewBox','0 0 '+w+' '+h);svg.setAttribute('width',String(w));svg.setAttribute('height',String(h));svg.classList.add('mini-canvas-svg');var nm=new Map();mn.forEach(function(n){nm.set(n.id,n);});es.forEach(function(e){var f=nm.get(e.fromNode),t=nm.get(e.toNode);if(!f||!t)return;var s1=getMiniAnchor(f,e.fromSide||'right'),e1=getMiniAnchor(t,e.toSide||'left'),p=svgEl('path'),s={x:s1.x*sc+ox,y:s1.y*sc+oy},ee={x:e1.x*sc+ox,y:e1.y*sc+oy},ddx=Math.max(20,Math.abs(ee.x-s.x)*0.4),ddy=Math.max(20,Math.abs(ee.y-s.y)*0.2);var c1={x:s.x+(e.fromSide==='left'?-ddx:e.fromSide==='right'?ddx:0),y:s.y+(e.fromSide==='top'?-ddy:e.fromSide==='bottom'?ddy:0)},c2={x:ee.x+(e.toSide==='left'?-ddx:e.toSide==='right'?ddx:0),y:ee.y+(e.toSide==='top'?-ddy:e.toSide==='bottom'?ddy:0)};p.setAttribute('d','M '+s.x+' '+s.y+' C '+c1.x+' '+c1.y+' '+c2.x+' '+c2.y+' '+ee.x+' '+ee.y);p.setAttribute('class','mini-edge');var mc=resolveMiniColor(e.color);if(mc)p.setAttribute('stroke',mc);svg.appendChild(p);});mn.forEach(function(n){var r=svgEl('rect'),rw=Math.max(14,(n._miniWidth||100)*sc),rh=Math.max(10,(n._miniHeight||40)*sc);r.setAttribute('x',String((n.x||0)*sc+ox));r.setAttribute('y',String((n.y||0)*sc+oy));r.setAttribute('rx','6');r.setAttribute('ry','6');r.setAttribute('width',String(rw));r.setAttribute('height',String(rh));r.setAttribute('class','mini-node color-'+(n.color||'0'));var mc=resolveMiniColor(n.color);if(mc){r.setAttribute('fill',mc);r.setAttribute('stroke',mc);}svg.appendChild(r);});wr.appendChild(svg);return wr;}
   function getMiniNodeSize(n){return {w:clamp(n.width||120,80,160),h:clamp(n.height||44,32,72)};}
   function getMiniBounds(ns){var mnX=Infinity,mnY=Infinity,mxX=-Infinity,mxY=-Infinity;ns.forEach(function(n){var x=n.x||0,y=n.y||0,w=n._miniWidth||200,h=n._miniHeight||80;mnX=Math.min(mnX,x);mnY=Math.min(mnY,y);mxX=Math.max(mxX,x+w);mxY=Math.max(mxY,y+h);});if(!Number.isFinite(mnX)){mnX=0;mnY=0;mxX=800;mxY=600;}return {minX:mnX,minY:mnY,maxX:mxX,maxY:mxY};}
   function getMiniAnchor(n,s){var x=n.x||0,y=n.y||0,w=n._miniWidth||200,h=n._miniHeight||80;switch(s){case 'left':return {x:x,y:y+h/2};case 'right':return {x:x+w,y:y+h/2};case 'top':return {x:x+w/2,y:y};case 'bottom':return {x:x+w/2,y:y+h};default:return {x:x+w,y:y+h/2};}}

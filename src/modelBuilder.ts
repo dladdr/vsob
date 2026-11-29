@@ -5,6 +5,58 @@ import { getImageMime, isImageFile, readTextFile, resolveFileUri } from './utils
 
 let markdownApiPromise: Thenable<unknown> | undefined;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Validate before rendering or enriching; malformed input must never become editable state. */
+export function canvasValidationError(value: unknown): string | undefined {
+  if (!isRecord(value)) return 'Canvas must be a JSON object';
+  if (value.nodes !== undefined && !Array.isArray(value.nodes)) return 'Canvas nodes must be an array';
+  if (value.edges !== undefined && !Array.isArray(value.edges)) return 'Canvas edges must be an array';
+
+  const nodeIds = new Set<string>();
+  for (const [index, node] of ((value.nodes ?? []) as unknown[]).entries()) {
+    const name = `Canvas node ${index + 1}`;
+    if (!isRecord(node)) return `${name} must be an object`;
+    if (typeof node.id !== 'string' || !node.id || nodeIds.has(node.id)) return `${name} must have a unique nonempty id`;
+    nodeIds.add(node.id);
+    if (!['text', 'file', 'link', 'group'].includes(node.type as string)) return `${name} has an unsupported type`;
+    for (const key of ['x', 'y', 'width', 'height']) {
+      if (typeof node[key] !== 'number' || !Number.isFinite(node[key])) return `${name} ${key} must be a finite number`;
+    }
+    if ((node.width as number) <= 0 || (node.height as number) <= 0) return `${name} dimensions must be positive`;
+    const contentKey = { text: 'text', file: 'file', link: 'url' }[node.type as 'text' | 'file' | 'link'];
+    if (contentKey && typeof node[contentKey] !== 'string') return `${name} ${contentKey} must be a string`;
+    for (const key of ['label', 'color', 'subpath', 'background']) {
+      if (node[key] !== undefined && typeof node[key] !== 'string') return `${name} ${key} must be a string`;
+    }
+    if (node.backgroundStyle !== undefined && !['cover', 'ratio', 'repeat'].includes(node.backgroundStyle as string)) {
+      return `${name} has an invalid backgroundStyle`;
+    }
+  }
+  const edgeIds = new Set<string>();
+  for (const [index, edge] of ((value.edges ?? []) as unknown[]).entries()) {
+    const name = `Canvas edge ${index + 1}`;
+    if (!isRecord(edge)) return `${name} must be an object`;
+    if (typeof edge.id !== 'string' || !edge.id || edgeIds.has(edge.id)) return `${name} must have a unique nonempty id`;
+    edgeIds.add(edge.id);
+    for (const key of ['fromNode', 'toNode']) {
+      if (typeof edge[key] !== 'string' || !nodeIds.has(edge[key] as string)) return `${name} ${key} must reference an existing node`;
+    }
+    for (const key of ['fromSide', 'toSide']) {
+      if (edge[key] !== undefined && !['top', 'bottom', 'left', 'right'].includes(edge[key] as string)) return `${name} has an invalid ${key}`;
+    }
+    for (const key of ['fromEnd', 'toEnd']) {
+      if (edge[key] !== undefined && !['none', 'arrow'].includes(edge[key] as string)) return `${name} has an invalid ${key}`;
+    }
+    for (const key of ['label', 'text', 'color']) {
+      if (edge[key] !== undefined && typeof edge[key] !== 'string') return `${name} ${key} must be a string`;
+    }
+  }
+  return undefined;
+}
+
 async function renderMarkdownHtml(text: string): Promise<string | null> {
   try {
     const rendered = await vscode.commands.executeCommand<string>('markdown.api.render', text);
@@ -49,6 +101,10 @@ export async function buildModel(
     return { error: 'Invalid JSON', raw };
   }
 
+  const validationError = canvasValidationError(data);
+  if (validationError) return { error: validationError, raw };
+  const sourceData = JSON.parse(JSON.stringify(data)) as CanvasData;
+
   const baseDir = path.dirname(document.uri.fsPath);
   const workspaceFolders = vscode.workspace.workspaceFolders ?? [];
 
@@ -58,7 +114,7 @@ export async function buildModel(
     );
   }
 
-  return { data };
+  return { data, sourceData };
 }
 
 async function enrichNode(
@@ -115,7 +171,10 @@ async function enrichNode(
       node._isCanvas = true;
       try {
         const cleaned = text.trim();
-        node._canvasData = JSON.parse(cleaned || '{}') as CanvasData;
+        const nested = JSON.parse(cleaned || '{}') as CanvasData;
+        const validationError = canvasValidationError(nested);
+        if (validationError) throw new Error(validationError);
+        node._canvasData = nested;
         node._fileText = cleaned;
       } catch {
         node._canvasError = 'Invalid canvas';

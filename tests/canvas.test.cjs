@@ -39,8 +39,95 @@ test('blank canvases open without an error; malformed JSON still reports an erro
 test('blank embedded canvas files have an empty preview', async () => {
   const buildModel = loadModelBuilder(' \n');
   const model = await buildModel(JSON.stringify({
-    nodes: [{ id: 'file', type: 'file', file: 'empty.canvas' }],
+    nodes: [{ id: 'file', type: 'file', file: 'empty.canvas', x: 0, y: 0, width: 100, height: 100 }],
   }));
   assert.equal(model.data.nodes[0]._canvasError, undefined);
   assert.equal(JSON.stringify(model.data.nodes[0]._canvasData), '{}');
+});
+
+const node = { id: 'a', type: 'text', text: 'Hello', x: 0, y: 0, width: 100, height: 100 };
+
+test('non-canvas JSON and malformed graph entries return error models instead of throwing', async () => {
+  const buildModel = loadModelBuilder();
+  const cases = [
+    null, [], 'text', 42, true,
+    { nodes: {} }, { edges: {} }, { nodes: [null] }, { edges: [null] },
+    { nodes: [{ ...node, width: '100' }] },
+    { nodes: [{ ...node, height: 0 }] },
+    { nodes: [{ ...node, type: 'unsupported' }] },
+    { nodes: [{ ...node, text: {} }] },
+    { nodes: [node, node] },
+    { nodes: [node], edges: [{ id: 'edge', fromNode: 'a', toNode: 'missing' }] },
+    { nodes: [node], edges: [{ id: 'edge', fromNode: 'a', toNode: 'a', toEnd: 'invalid' }] },
+  ];
+  for (const value of cases) {
+    const model = await buildModel(JSON.stringify(value));
+    assert.match(model.error, /Canvas/);
+    assert.equal(model.data, undefined, JSON.stringify(value));
+    assert.equal(model.sourceData, undefined);
+  }
+});
+
+test('valid extension properties are retained separately from preview enrichment', async () => {
+  const data = {
+    _plugin: { version: 1 },
+    nodes: [{ ...node, type: 'file', file: 'example.md', subpath: '#Heading', _fileText: 'third-party value', custom: { enabled: true } }],
+    edges: [{ id: 'self', fromNode: 'a', toNode: 'a', custom: ['value'] }],
+  };
+  const model = await loadModelBuilder('actual preview')(JSON.stringify(data));
+  assert.equal(model.error, undefined);
+  assert.equal(model.data.nodes[0]._fileText, 'actual preview');
+  assert.deepEqual(JSON.parse(JSON.stringify(model.sourceData)), data);
+  assert.notEqual(model.sourceData.nodes[0], model.data.nodes[0]);
+});
+
+test('invalid nested canvases report a preview error without invalidating the parent', async () => {
+  const model = await loadModelBuilder('null')(JSON.stringify({
+    nodes: [{ ...node, type: 'file', file: 'invalid.canvas' }],
+  }));
+  assert.equal(model.error, undefined);
+  assert.equal(model.data.nodes[0]._canvasError, 'Invalid canvas');
+  assert.equal(model.data.nodes[0]._canvasData, undefined);
+});
+
+function loadUtils(existingPaths = [], matches = []) {
+  const exports = {};
+  const searches = [];
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'out/utils.js'), 'utf8'), {
+    exports,
+    require(name) {
+      if (name === 'fs') return { existsSync: candidate => existingPaths.includes(candidate) };
+      if (name === 'vscode') return {
+        Uri: { file: fsPath => ({ fsPath }) },
+        workspace: { findFiles: async (...args) => { searches.push(args); return matches.map(fsPath => ({ fsPath })); } },
+      };
+      return require(name);
+    },
+  });
+  return { ...exports, searches };
+}
+
+const folder = fsPath => ({ uri: { fsPath } });
+
+test('canvas file paths prefer their containing vault root over local duplicates and other roots', async () => {
+  const utils = loadUtils(['/vault/note.md', '/vault/canvases/note.md', '/other/note.md']);
+  const result = await utils.resolveFileUri('/vault/canvases', 'note.md', [folder('/other'), folder('/vault')]);
+  assert.equal(result.uri.fsPath, '/vault/note.md');
+  assert.equal(utils.searches.length, 0);
+});
+
+test('legacy relative paths still resolve while ambiguous basename fallbacks stay unresolved', async () => {
+  const local = loadUtils(['/vault/canvases/note.md']);
+  assert.equal((await local.resolveFileUri('/vault/canvases', 'note.md', [folder('/vault')])).uri.fsPath, '/vault/canvases/note.md');
+  const ambiguous = loadUtils([], ['/vault/one/note.md', '/vault/two/note.md']);
+  assert.equal((await ambiguous.resolveFileUri('/vault', 'note.md', [folder('/vault')])).uri, null);
+  assert.equal(ambiguous.searches[0][2], 2);
+  const unique = loadUtils([], ['/vault/notes/note.md']);
+  assert.equal((await unique.resolveFileUri('/vault', 'note.md', [folder('/vault')])).uri.fsPath, '/vault/notes/note.md');
+});
+
+test('AVIF files are treated as images with the correct MIME type', () => {
+  const utils = loadUtils();
+  assert.equal(utils.isImageFile('photo.AVIF'), true);
+  assert.equal(utils.getImageMime('photo.avif'), 'image/avif');
 });
