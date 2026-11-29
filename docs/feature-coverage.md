@@ -6,7 +6,7 @@ Validation: **70 unit/provider tests, 79 browser UI tests, eleven VS Code host c
 
 An [independent review follow-up](review-follow-up.md) records the correctness and native-behavior fixes.
 
-These changes were introduced in **1.0.1** on **`master`**, following review on `codex/canvas-parity-fixes`. Version **1.0.2** renames the extension to `dladdr.vsob` while retaining the display name Obsidian Canvas.
+These changes were introduced in **1.0.1** on **`master`**, following review on `codex/canvas-parity-fixes`. Version **1.0.2** renames the extension to `dladdr.vsob` with the display name Obsidian Canvas for VS Code.
 
 Notable differences remain explicit: Bases uses a bounded, non-JavaScript expression interpreter and rejects unknown expressions; external websites/codecs can restrict previews; nested canvases provide graph previews and open-to-edit navigation; PNG export renders semantic canvas content rather than capturing every rich HTML/web-frame pixel. Arbitrary third-party Obsidian plugin views/functions are outside this native-core comparison. No native-app pixel or timing equivalence is claimed.
 

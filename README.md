@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="media/icon.png" alt="Obsidian Canvas" width="128" height="128">
+<img src="media/icon.png" alt="Obsidian Canvas for VS Code" width="128" height="128">
 
-<h1>Obsidian Canvas</h1>
+<h1>Obsidian Canvas for VS Code</h1>
 
 <strong>Your Obsidian canvases, right inside VS Code.</strong>
 

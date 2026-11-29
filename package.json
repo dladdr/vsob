@@ -1,6 +1,6 @@
 {
   "name": "vsob",
-  "displayName": "Obsidian Canvas",
+  "displayName": "Obsidian Canvas for VS Code",
   "description": "Edit Obsidian .canvas files in VS Code with text, images, links, groups, and smart alignment snapping.",
   "version": "1.0.2",
   "publisher": "dladdr",
