@@ -28,7 +28,7 @@ function load(filename) {
 
 const { getWebviewHtml } = load(path.join(root, 'out/webviewHtml.js'));
 const { buildModel } = load(path.join(root, 'out/modelBuilder.js'));
-const media = new Set(['main.js', 'snapping.js', 'main.css']);
+const media = new Set(['main.js', 'snapping.js', 'canvas-sync.js', 'main.css']);
 http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://127.0.0.1:4173');

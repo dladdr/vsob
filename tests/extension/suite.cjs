@@ -59,5 +59,47 @@ exports.run = async function() {
   assert.deepEqual(JSON.parse(document.getText()), data);
   await document.save();
   console.log('PASS: custom editor document edits, saves, undo and redo use the real workspace');
+
+  // Exercise the production receive handler with a real VS Code document and
+  // WorkspaceEdit implementation. Only the webview transport is captured.
+  const { ObsidianCanvasEditorProvider } = require('../../out/editorProvider.js');
+  const messages = [];
+  let receive, disposeProvider;
+  await new ObsidianCanvasEditorProvider(extension).resolveCustomTextEditor(document, {
+    webview: {
+      options: {},
+      asWebviewUri: resource => resource,
+      onDidReceiveMessage: callback => { receive = callback; return new vscode.Disposable(() => {}); },
+      postMessage: async message => {
+        messages.push(message);
+        if (message.type === 'flushRequest') await receive({ type: 'flushComplete', requestId: message.requestId });
+        return true;
+      },
+    },
+    onDidDispose: callback => { disposeProvider = callback; return new vscode.Disposable(() => {}); },
+  }, new vscode.CancellationTokenSource().token);
+  await receive({ type: 'ready' });
+  await eventually(() => messages.some(m => m.type === 'render'));
+  const baseVersion = document.version;
+  const local = structuredClone(data);
+  local.nodes[0].text = 'Edited through the production webview handler';
+  local.metadata = { retained: true };
+  local.nodes[0]._thirdParty = 'retained';
+  await receive({ type: 'updateCanvas', data: local, baseVersion, requestId: 101 });
+  await eventually(() => messages.some(m => m.requestId === 101));
+  assert.equal(messages.find(m => m.requestId === 101).type, 'saved');
+  assert.deepEqual(JSON.parse(document.getText()), local);
+  await document.save();
+  assert.deepEqual(JSON.parse(await fs.readFile(filename, 'utf8')), local);
+  await vscode.commands.executeCommand('undo');
+  await eventually(() => messages.some(m => m.type === 'render' && m.version === document.version));
+  assert.deepEqual(JSON.parse(document.getText()), data);
+  assert.deepEqual(messages.filter(m => m.type === 'render').at(-1).model.sourceData, data);
+  await vscode.commands.executeCommand('redo');
+  await eventually(() => messages.some(m => m.type === 'render' && m.version === document.version));
+  assert.deepEqual(JSON.parse(document.getText()), local);
+  await document.save();
+  disposeProvider();
+  console.log('PASS: production provider messages edit, persist, undo and redo the real document with immediate render updates');
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 };

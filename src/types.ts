@@ -16,6 +16,8 @@ export type ArrowEnd = 'none' | 'arrow';
 export type CanvasColor = string;
 
 export interface CanvasNode {
+  /** Other JSON Canvas consumers may attach extension properties. */
+  [key: string]: unknown;
   id: string;
   type: NodeType;
   x: number;
@@ -29,17 +31,24 @@ export interface CanvasNode {
   /** File node – workspace-relative path */
   file?: string;
 
+  /** Optional heading/block reference within a file. */
+  subpath?: string;
+
   /** Link node URL */
   url?: string;
 
   /** Group label */
   label?: string;
 
+  background?: string;
+  backgroundStyle?: 'cover' | 'ratio' | 'repeat';
+
   /** Obsidian color (palette index or CSS) */
   color?: CanvasColor;
 }
 
 export interface CanvasEdge {
+  [key: string]: unknown;
   id: string;
   fromNode: string;
   toNode: string;
@@ -53,6 +62,7 @@ export interface CanvasEdge {
 }
 
 export interface CanvasData {
+  [key: string]: unknown;
   nodes?: CanvasNode[];
   edges?: CanvasEdge[];
 }
@@ -81,6 +91,8 @@ export interface EnrichedNode extends CanvasNode {
 
 export interface CanvasModel {
   data?: CanvasData & { nodes?: EnrichedNode[] };
+  /** Untouched JSON values for lossless round trips of third-party properties. */
+  sourceData?: CanvasData;
   error?: string;
   raw?: string;
 }

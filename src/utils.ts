@@ -14,7 +14,7 @@ export function getNonce(): string {
 
 /** Image file extensions we support rendering inline. */
 const IMAGE_EXTENSIONS = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg',
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.avif',
 ]);
 
 export function isImageFile(filename: string): boolean {
@@ -30,6 +30,7 @@ const MIME_MAP: Record<string, string> = {
   '.webp': 'image/webp',
   '.bmp': 'image/bmp',
   '.svg': 'image/svg+xml',
+  '.avif': 'image/avif',
 };
 
 export function getImageMime(filename: string): string {
@@ -67,7 +68,9 @@ export interface ResolveResult {
 
 /**
  * Resolve a file reference from a canvas node to an actual URI.
- * Searches: relative to canvas dir → workspace roots → global find.
+ * JSON Canvas paths are vault-relative. Prefer the containing workspace root,
+ * then the other workspace roots, then legacy canvas-relative paths. A basename
+ * fallback is safe only when exactly one matching file exists.
  */
 export async function resolveFileUri(
   baseDir: string,
@@ -77,20 +80,27 @@ export async function resolveFileUri(
   const normalized = path.normalize(filePath);
   const tried: string[] = [];
 
-  // 1. Relative to canvas file directory
-  const localPath = path.resolve(baseDir, normalized);
-  tried.push(localPath);
-  if (fsExists(localPath)) {
-    return { uri: vscode.Uri.file(localPath), tried };
-  }
+  const folders = [...workspaceFolders].sort((a, b) => {
+    const score = (folder: vscode.WorkspaceFolder): number => {
+      const relative = path.relative(folder.uri.fsPath, baseDir);
+      return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
+        ? folder.uri.fsPath.length : -1;
+    };
+    return score(b) - score(a);
+  });
 
-  // 2. Relative to workspace roots
-  for (const folder of workspaceFolders) {
+  for (const folder of folders) {
     const candidate = path.resolve(folder.uri.fsPath, normalized);
     tried.push(candidate);
     if (fsExists(candidate)) {
       return { uri: vscode.Uri.file(candidate), tried };
     }
+  }
+
+  const localPath = path.resolve(baseDir, normalized);
+  if (!tried.includes(localPath)) {
+    tried.push(localPath);
+    if (fsExists(localPath)) return { uri: vscode.Uri.file(localPath), tried };
   }
 
   // 3. Global workspace search by basename
@@ -101,10 +111,10 @@ export async function resolveFileUri(
       const matches = await vscode.workspace.findFiles(
         `**/${globName}`,
         '**/{.git,node_modules}/**',
-        1,
+        2,
       );
-      if (matches.length > 0) {
-        tried.push(matches[0].fsPath);
+      tried.push(...matches.map(match => match.fsPath));
+      if (matches.length === 1) {
         return { uri: matches[0], tried };
       }
     } catch {

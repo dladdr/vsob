@@ -114,10 +114,10 @@ body.is-panning:active { cursor: grabbing; }
   justify-content: center;
   overflow: hidden;
   border-radius: var(--radius);
-  pointer-events: none;
+  pointer-events: auto;
 }
 
-.node-content-wrap * { pointer-events: none; }
+.node-content-wrap * { pointer-events: auto; }
 
 .node-group {
   border: 1px solid var(--node-border);
@@ -760,3 +760,6 @@ body.is-panning:active { cursor: grabbing; }
 .color-8 { --node-accent: #fa99cd; border-color: rgba(250, 153, 205, 0.7); box-shadow: inset 0 0 0 1px rgba(250, 153, 205, 0.7), var(--node-shadow); background-color: color-mix(in srgb, var(--node-bg) 93%, #fa99cd 7%); }
 .node-group.color-7 .group-label { background: #027aff; color: #fff; }
 .node-group.color-8 .group-label { background: #fa99cd; color: #000; }
+
+.node.node-selected .node-content-wrap { overflow: auto; justify-content: safe center; }
+.node.node-selected .node-preview { overflow: auto; min-height: 0; }

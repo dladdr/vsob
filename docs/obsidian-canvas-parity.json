@@ -1,0 +1,1358 @@
+{
+  "date": "2026-11-29",
+  "implementation_version": "1.0.0",
+  "implementation_commit": "2ca1f18bbc5c449a23a05fc1e371a5f82044ba0c",
+  "method": {
+    "agents": [
+      "official native-feature research",
+      "implementation source audit"
+    ],
+    "native_runtime_tested": false,
+    "browser_renderer_tested": true,
+    "host_save_roundtrip_tested_in_this_audit": false,
+    "scope": "Documented built-in Canvas features; community-plugin additions excluded. Implemented means a source path exists, not exact native parity."
+  },
+  "sources": {
+    "H": {
+      "title": "Obsidian Canvas Help",
+      "url": "https://obsidian.md/help/plugins/canvas"
+    },
+    "P": {
+      "title": "Obsidian Canvas product page and tips",
+      "url": "https://obsidian.md/canvas#protips"
+    },
+    "J": {
+      "title": "JSON Canvas 1.0 specification",
+      "url": "https://jsoncanvas.org/spec/1.0/"
+    },
+    "F": {
+      "title": "Accepted file formats",
+      "url": "https://obsidian.md/help/file-formats"
+    },
+    "E": {
+      "title": "Embed files",
+      "url": "https://obsidian.md/help/embeds"
+    },
+    "R": {
+      "title": "Obsidian 1.1.15 historical release notes",
+      "url": "https://obsidian.md/changelog/2023-02-22-desktop-v1.1/"
+    }
+  },
+  "features": [
+    {
+      "id": "C01",
+      "category": "Creation and clipboard",
+      "native_feature": "Canvas creation",
+      "status": "Partial",
+      "implementation": "Opening blank .canvas files works; no dedicated Create Canvas command or explorer action.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "src/modelBuilder.ts",
+          "line": 43
+        }
+      ]
+    },
+    {
+      "id": "C02",
+      "category": "Creation and clipboard",
+      "native_feature": "Text cards",
+      "status": "Implemented",
+      "implementation": "Double-click, background context menu, and drag-connection-to-new-card paths exist.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 281
+        }
+      ]
+    },
+    {
+      "id": "C03",
+      "category": "Creation and clipboard",
+      "native_feature": "Note/media import",
+      "status": "Missing",
+      "implementation": "No file picker or drop handlers; existing file nodes can only be loaded from JSON or private clipboard data.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 307
+        }
+      ]
+    },
+    {
+      "id": "C04",
+      "category": "Creation and clipboard",
+      "native_feature": "Folder import",
+      "status": "Missing",
+      "implementation": "No folder-to-cards workflow.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 307
+        }
+      ]
+    },
+    {
+      "id": "C05",
+      "category": "Creation and clipboard",
+      "native_feature": "URL card creation",
+      "status": "Missing",
+      "implementation": "No URL prompt, browser drag import, or ordinary URL-paste creation.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 930
+        }
+      ]
+    },
+    {
+      "id": "C06",
+      "category": "Creation and clipboard",
+      "native_feature": "Plain-text paste",
+      "status": "Missing",
+      "implementation": "Clipboard input accepts only the private _vsob JSON envelope. Probe Q07 created no card.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 930
+        }
+      ]
+    },
+    {
+      "id": "C07",
+      "category": "Creation and clipboard",
+      "native_feature": "Card copy/cut/paste",
+      "status": "Partial",
+      "implementation": "System clipboard bridge handles our own card payloads. Native clipboard interoperability is not verified; pasted file previews are not re-enriched immediately.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 878
+        }
+      ]
+    },
+    {
+      "id": "C08",
+      "category": "Creation and clipboard",
+      "native_feature": "Convert card to note",
+      "status": "Missing",
+      "implementation": "No text-to-file conversion action.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 989
+        }
+      ]
+    },
+    {
+      "id": "C09",
+      "category": "Creation and clipboard",
+      "native_feature": "Swap referenced file",
+      "status": "Missing",
+      "implementation": "No file replacement action.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 989
+        }
+      ]
+    },
+    {
+      "id": "T01",
+      "category": "Content and references",
+      "native_feature": "Markdown cards",
+      "status": "Partial",
+      "implementation": "Inline formatting and selected rich constructs work, but headings, ordinary lists, and fenced code alone miss the full Markdown renderer. Q02 reproduces this.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 2020
+        }
+      ]
+    },
+    {
+      "id": "T02",
+      "category": "Content and references",
+      "native_feature": "Edit embedded notes",
+      "status": "Missing",
+      "implementation": "Only text-card content has an inline editor; file references are loaded for preview.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1685
+        }
+      ]
+    },
+    {
+      "id": "T03",
+      "category": "Content and references",
+      "native_feature": "Image previews",
+      "status": "Partial",
+      "implementation": "PNG/JPEG/GIF/BMP/SVG/WebP paths exist. AVIF is absent from the image extension set; animation, codec and large-image behavior need live testing.",
+      "native_sources": [
+        "F"
+      ],
+      "code": [
+        {
+          "file": "src/utils.ts",
+          "line": 15
+        }
+      ]
+    },
+    {
+      "id": "T04",
+      "category": "Content and references",
+      "native_feature": "PDF cards",
+      "status": "Missing",
+      "implementation": "No PDF renderer; non-image content falls into text decoding and generic preview.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "src/modelBuilder.ts",
+          "line": 104
+        }
+      ]
+    },
+    {
+      "id": "T05",
+      "category": "Content and references",
+      "native_feature": "Audio/video cards",
+      "status": "Missing",
+      "implementation": "No audio or video elements, controls, or playback pipeline.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "src/modelBuilder.ts",
+          "line": 104
+        }
+      ]
+    },
+    {
+      "id": "T06",
+      "category": "Content and references",
+      "native_feature": "Interactive web cards",
+      "status": "Missing",
+      "implementation": "URL cards display the URL and Not supported rather than an embedded page.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1938
+        }
+      ]
+    },
+    {
+      "id": "T07",
+      "category": "Content and references",
+      "native_feature": "Bases and pinned views",
+      "status": "Missing",
+      "implementation": ".base previews explicitly display Not supported; no query or view-pinning implementation.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 2003
+        }
+      ]
+    },
+    {
+      "id": "T08",
+      "category": "Content and references",
+      "native_feature": "Nested canvas preview",
+      "status": "Partial",
+      "implementation": "A static miniature exists, but nodes are resized to approximate boxes and card text is omitted. This is not a full interactive nested canvas view.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 2337
+        }
+      ]
+    },
+    {
+      "id": "T09",
+      "category": "Content and references",
+      "native_feature": "Heading/block subpaths",
+      "status": "Missing",
+      "implementation": "The file subpath field is retained as an ordinary property but is never interpreted or narrowed in the preview.",
+      "native_sources": [
+        "J"
+      ],
+      "code": [
+        {
+          "file": "src/modelBuilder.ts",
+          "line": 74
+        }
+      ]
+    },
+    {
+      "id": "T10",
+      "category": "Content and references",
+      "native_feature": "Reference freshness",
+      "status": "Partial",
+      "implementation": "Referenced file contents are read when building a model; only canvas-document edits trigger refresh. Note-file changes are not watched.",
+      "native_sources": [
+        "E"
+      ],
+      "code": [
+        {
+          "file": "src/editorProvider.ts",
+          "line": 87
+        }
+      ]
+    },
+    {
+      "id": "T11",
+      "category": "Content and references",
+      "native_feature": "Open referenced content",
+      "status": "Broken",
+      "implementation": "Ctrl-click inline links, URL cards, and enriched Markdown cards emitted zero open requests in Q05, Q06, Q11. Click targets are blocked by descendant pointer-events rules; macOS Cmd-click is also absent.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 337
+        }
+      ]
+    },
+    {
+      "id": "T12",
+      "category": "Content and references",
+      "native_feature": "Wikilinks and embeds",
+      "status": "Missing",
+      "implementation": "No Obsidian wikilink/transclusion resolver in text cards; generic Markdown/API output does not supply vault semantics.",
+      "native_sources": [
+        "E"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 2253
+        }
+      ]
+    },
+    {
+      "id": "T14",
+      "category": "Content and references",
+      "native_feature": "Scroll card content",
+      "status": "Broken",
+      "implementation": "Wheel input over an overflowing selected card pans the viewport; Q12 confirmed the content remained at scrollTop 0.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 260
+        }
+      ]
+    },
+    {
+      "id": "T13",
+      "category": "Content and references",
+      "native_feature": "Vault-path resolution",
+      "status": "Partial",
+      "implementation": "Search tries the canvas directory before workspace roots, then the first basename match. Ambiguous names can resolve to a different file; no vault-root setting.",
+      "native_sources": [
+        "J"
+      ],
+      "code": [
+        {
+          "file": "src/utils.ts",
+          "line": 80
+        }
+      ]
+    },
+    {
+      "id": "S01",
+      "category": "Selection and layout",
+      "native_feature": "Single/Shift/box selection",
+      "status": "Implemented",
+      "implementation": "Click, Shift toggle, and marquee selection paths exist; precise enclosure and scrolling behavior has not been matched against the native app.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 357
+        }
+      ]
+    },
+    {
+      "id": "S02",
+      "category": "Selection and layout",
+      "native_feature": "Select all",
+      "status": "Missing",
+      "implementation": "No canvas select-all handler; browser/textarea selection behavior is not equivalent.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 867
+        }
+      ]
+    },
+    {
+      "id": "S03",
+      "category": "Selection and layout",
+      "native_feature": "Drag multiple cards",
+      "status": "Implemented",
+      "implementation": "Shared offsets move the selected cards and contained non-group cards.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1271
+        }
+      ]
+    },
+    {
+      "id": "S04",
+      "category": "Selection and layout",
+      "native_feature": "Modifier duplication",
+      "status": "Missing",
+      "implementation": "No drag-to-duplicate modifier path.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1271
+        }
+      ]
+    },
+    {
+      "id": "S05",
+      "category": "Selection and layout",
+      "native_feature": "Axis-locked dragging",
+      "status": "Missing",
+      "implementation": "Shift affects selection, not an axis constraint during movement.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1317
+        }
+      ]
+    },
+    {
+      "id": "S06",
+      "category": "Selection and layout",
+      "native_feature": "Manual resize",
+      "status": "Partial",
+      "implementation": "Eight handles resize an individual item; no equivalent continuous edge hit target or selection-box resize.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1398
+        }
+      ]
+    },
+    {
+      "id": "S07",
+      "category": "Selection and layout",
+      "native_feature": "Aspect-lock resize",
+      "status": "Missing",
+      "implementation": "Resize computes width and height independently and does not inspect Shift.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1417
+        }
+      ]
+    },
+    {
+      "id": "S08",
+      "category": "Selection and layout",
+      "native_feature": "Smart auto-size",
+      "status": "Missing",
+      "implementation": "No fit-card-to-content operation; new text cards have fixed dimensions.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1146
+        }
+      ]
+    },
+    {
+      "id": "S09",
+      "category": "Selection and layout",
+      "native_feature": "Align/distribute layouts",
+      "status": "Missing",
+      "implementation": "The multi-selection toolbar offers delete and color, without alignment, row/column/grid, spacing or justify operations.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 442
+        }
+      ]
+    },
+    {
+      "id": "S10",
+      "category": "Selection and layout",
+      "native_feature": "Custom colors",
+      "status": "Partial",
+      "implementation": "Imported hex/RGB colors render; the editing UI offers palette entries rather than a custom-color picker.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1039
+        }
+      ]
+    },
+    {
+      "id": "S12",
+      "category": "Selection and layout",
+      "native_feature": "Keyboard nudging",
+      "status": "Missing",
+      "implementation": "No arrow-key card movement handler. Native support is documented in historical release notes; current defaults need live verification.",
+      "native_sources": [
+        "R"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 867
+        }
+      ]
+    },
+    {
+      "id": "S11",
+      "category": "Selection and layout",
+      "native_feature": "Color removal",
+      "status": "Implemented",
+      "implementation": "Palette key 0 removes the stored color property.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1088
+        }
+      ]
+    },
+    {
+      "id": "G01",
+      "category": "Groups and connections",
+      "native_feature": "Create/rename groups",
+      "status": "Partial",
+      "implementation": "Empty groups and label editing exist; no group-around-selection action or drag-create sized group.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1169
+        }
+      ]
+    },
+    {
+      "id": "G02",
+      "category": "Groups and connections",
+      "native_feature": "Move group contents",
+      "status": "Broken",
+      "implementation": "Contained non-group cards move, but nested group rectangles remain behind. Q09 confirms this.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1211
+        }
+      ]
+    },
+    {
+      "id": "G03",
+      "category": "Groups and connections",
+      "native_feature": "Group backgrounds",
+      "status": "Missing",
+      "implementation": "background and backgroundStyle are retained on ordinary saves but never rendered or editable.",
+      "native_sources": [
+        "J"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1928
+        }
+      ]
+    },
+    {
+      "id": "G04",
+      "category": "Groups and connections",
+      "native_feature": "Connect cards",
+      "status": "Implemented",
+      "implementation": "Four-side ports create edges between cards; geometry and precise native routing remain unverified.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1457
+        }
+      ]
+    },
+    {
+      "id": "G05",
+      "category": "Groups and connections",
+      "native_feature": "Create connected card",
+      "status": "Implemented",
+      "implementation": "Dropping a connection on empty space offers a new text card.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1544
+        }
+      ]
+    },
+    {
+      "id": "G06",
+      "category": "Groups and connections",
+      "native_feature": "Connect groups",
+      "status": "Partial",
+      "implementation": "Imported group edges render, but group nodes have no connection ports. Deleting a group leaves its edges dangling; Q10 confirms this.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1895
+        }
+      ]
+    },
+    {
+      "id": "G07",
+      "category": "Groups and connections",
+      "native_feature": "Reconnect/disconnect endpoint",
+      "status": "Missing",
+      "implementation": "No endpoint handles or reattachment operation; a selected edge can only be removed from its toolbar.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 582
+        }
+      ]
+    },
+    {
+      "id": "G08",
+      "category": "Groups and connections",
+      "native_feature": "Follow connection",
+      "status": "Missing",
+      "implementation": "No jump-to-opposite-end action.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 582
+        }
+      ]
+    },
+    {
+      "id": "G09",
+      "category": "Groups and connections",
+      "native_feature": "Connection labels",
+      "status": "Partial",
+      "implementation": "Toolbar editing exists; native double-click and edge context-menu paths are absent. Escape cancels an edge label, unlike text-card Escape behavior.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 664
+        }
+      ]
+    },
+    {
+      "id": "G10",
+      "category": "Groups and connections",
+      "native_feature": "Arrow direction",
+      "status": "Implemented",
+      "implementation": "None, either direction, and both-end arrow shapes can be cycled; imported endpoint defaults match the spec.",
+      "native_sources": [
+        "J"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 641
+        }
+      ]
+    },
+    {
+      "id": "G11",
+      "category": "Groups and connections",
+      "native_feature": "Connection colors",
+      "status": "Partial",
+      "implementation": "Palette editing and imported custom colors exist; no custom-color picker.",
+      "native_sources": [
+        "J"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 716
+        }
+      ]
+    },
+    {
+      "id": "G12",
+      "category": "Groups and connections",
+      "native_feature": "Delete selected edge",
+      "status": "Partial",
+      "implementation": "Toolbar deletion exists; Delete/Backspace handles selected cards only.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 867
+        }
+      ]
+    },
+    {
+      "id": "N01",
+      "category": "Navigation and settings",
+      "native_feature": "Pan",
+      "status": "Partial",
+      "implementation": "Wheel/trackpad and middle-button drag work. Space-drag, right-drag, and explicit Shift-wheel mapping are absent.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 170
+        }
+      ]
+    },
+    {
+      "id": "N02",
+      "category": "Navigation and settings",
+      "native_feature": "Cursor-relative zoom",
+      "status": "Partial",
+      "implementation": "Ctrl/Cmd-wheel zoom works with a 0.25–2.5 clamp; no Space-wheel or zoom control buttons.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 260
+        }
+      ]
+    },
+    {
+      "id": "N03",
+      "category": "Navigation and settings",
+      "native_feature": "Fit/selection/reset zoom",
+      "status": "Missing",
+      "implementation": "No fit, zoom-to-selection, reset actions, or Shift+1/Shift+2 shortcuts.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 260
+        }
+      ]
+    },
+    {
+      "id": "N04",
+      "category": "Navigation and settings",
+      "native_feature": "Jump to group",
+      "status": "Missing",
+      "implementation": "The only contributed user command toggles snapping.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "src/extension.ts",
+          "line": 8
+        }
+      ]
+    },
+    {
+      "id": "N05",
+      "category": "Navigation and settings",
+      "native_feature": "Object snapping",
+      "status": "Partial",
+      "implementation": "Nearest edge-edge or center-center alignment, both axes and multiple guides exist for dragging only. Exact native guides and thresholds are unverified.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/snapping.js",
+          "line": 23
+        }
+      ]
+    },
+    {
+      "id": "N06",
+      "category": "Navigation and settings",
+      "native_feature": "Grid snapping",
+      "status": "Missing",
+      "implementation": "The visible dot grid has no associated snapping calculation or setting.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/snapping.js",
+          "line": 23
+        }
+      ]
+    },
+    {
+      "id": "N07",
+      "category": "Navigation and settings",
+      "native_feature": "Resize snapping",
+      "status": "Missing",
+      "implementation": "The resize handler never invokes the snapping engine.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1417
+        }
+      ]
+    },
+    {
+      "id": "N08",
+      "category": "Navigation and settings",
+      "native_feature": "Temporary snap bypass",
+      "status": "Missing",
+      "implementation": "No Space-key bypass during dragging or resizing; only a global/workspace toggle exists.",
+      "native_sources": [
+        "P"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1317
+        }
+      ]
+    },
+    {
+      "id": "N09",
+      "category": "Navigation and settings",
+      "native_feature": "Read-only canvas",
+      "status": "Missing",
+      "implementation": "No document-level editing lock or read-only canvas setting.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "package.json",
+          "line": 76
+        }
+      ]
+    },
+    {
+      "id": "N10",
+      "category": "Navigation and settings",
+      "native_feature": "Canvas preferences",
+      "status": "Partial",
+      "implementation": "Only object snapping is exposed. Label visibility, wheel behavior, default new-file location, and Ctrl/Cmd-drag preferences from historical release notes are absent.",
+      "native_sources": [
+        "R"
+      ],
+      "code": [
+        {
+          "file": "package.json",
+          "line": 76
+        }
+      ]
+    },
+    {
+      "id": "N11",
+      "category": "Navigation and settings",
+      "native_feature": "Canvas help/controls",
+      "status": "Missing",
+      "implementation": "No in-canvas shortcut-help panel, undo/redo buttons, zoom controls, or settings panel.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "src/webviewHtml.ts",
+          "line": 39
+        }
+      ]
+    },
+    {
+      "id": "X01",
+      "category": "Persistence and interoperability",
+      "native_feature": "Undo/redo",
+      "status": "Partial",
+      "implementation": "VS Code workspace edits provide host history, but cooldown filters and dropped render messages can desynchronize the UI. Current host tests bypass the webview save path.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "src/editorProvider.ts",
+          "line": 87
+        }
+      ]
+    },
+    {
+      "id": "X02",
+      "category": "Persistence and interoperability",
+      "native_feature": "JSON node/edge basics",
+      "status": "Implemented",
+      "implementation": "Four node types, positions, sizes, edges and basic defaults are interpreted. This is source-supported format coverage, not a claim of complete JSON Canvas validation.",
+      "native_sources": [
+        "J"
+      ],
+      "code": [
+        {
+          "file": "src/types.ts",
+          "line": 21
+        }
+      ]
+    },
+    {
+      "id": "X03",
+      "category": "Persistence and interoperability",
+      "native_feature": "Array z-order",
+      "status": "Partial",
+      "implementation": "Cards and groups render in separate fixed CSS layers. Array order works within a layer but not across node types; selection raises a node only temporarily.",
+      "native_sources": [
+        "J"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1840
+        }
+      ]
+    },
+    {
+      "id": "X04",
+      "category": "Persistence and interoperability",
+      "native_feature": "Integer geometry",
+      "status": "Partial",
+      "implementation": "Dragging can save half-pixel positions when unequal-width centers align, even though JSON Canvas requires integers. Needs an interoperability decision for odd-size items.",
+      "native_sources": [
+        "J"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 1326
+        }
+      ]
+    },
+    {
+      "id": "X05",
+      "category": "Persistence and interoperability",
+      "native_feature": "Six preset colors",
+      "status": "Divergent",
+      "implementation": "Entries 1–6 exist, plus nonstandard 7/8 and RGB strings. Foreign apps need not understand our extra palette indices. Preset RGB equality is not required by the spec.",
+      "native_sources": [
+        "J"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 33
+        }
+      ]
+    },
+    {
+      "id": "X06",
+      "category": "Persistence and interoperability",
+      "native_feature": "PNG export",
+      "status": "Missing",
+      "implementation": "No whole-canvas/viewport export, resolution choice, privacy mode, or logo option.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "package.json",
+          "line": 69
+        }
+      ]
+    },
+    {
+      "id": "X07",
+      "category": "Persistence and interoperability",
+      "native_feature": "Mobile gestures",
+      "status": "Outside scope",
+      "implementation": "No touch/pointer/pinch handlers. Native mobile parity is separate from this desktop VS Code extension's current scope.",
+      "native_sources": [
+        "H"
+      ],
+      "code": [
+        {
+          "file": "media/main.js",
+          "line": 170
+        }
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "Q01",
+      "priority": "P1",
+      "title": "Destructive extension-field roundtrip",
+      "type": "Robustness / extended-file compatibility",
+      "observed": "An ordinary move removed root metadata and a node field named _thirdParty; an ordinary custom node field survived.",
+      "impact": "Third-party/root extensions can be silently erased. This is not a claim that native Obsidian itself uses those fields.",
+      "code": [
+        "media/main.js:117",
+        "media/main.js:129",
+        "media/main.js:1820"
+      ]
+    },
+    {
+      "id": "Q02",
+      "priority": "P2",
+      "title": "Markdown depends on unrelated syntax",
+      "type": "Documented native content gap",
+      "observed": "Standalone # Heading and a fenced JavaScript block produced zero heading/pre elements.",
+      "impact": "A quote, task list, table or horizontal rule can switch the whole card into a different renderer.",
+      "code": [
+        "media/main.js:2020",
+        "media/main.js:2327"
+      ]
+    },
+    {
+      "id": "Q03",
+      "priority": "P1",
+      "title": "Invalid document can emit stale editable data",
+      "type": "Robustness",
+      "observed": "After a valid model was replaced by Invalid JSON, double-clicking still opened a new editor. Finishing emitted both the hidden old card and the new card.",
+      "impact": "The host save handler would replace invalid/newer document contents with this stale payload. The probe did not write a real user document.",
+      "code": [
+        "media/main.js:1791",
+        "media/main.js:1146",
+        "src/editorProvider.ts:30"
+      ]
+    },
+    {
+      "id": "Q04",
+      "priority": "P1",
+      "title": "Incoming changes disappear during editing",
+      "type": "Synchronization / data safety",
+      "observed": "A render containing changed text and an externally added card was sent during editing. The emitted update omitted the added card and used local text.",
+      "impact": "This confirms dropped information at the browser/host boundary. End-to-end timing with real external writes and undo/redo still needs testing.",
+      "code": [
+        "media/main.js:160",
+        "src/editorProvider.ts:87"
+      ]
+    },
+    {
+      "id": "Q05/Q06/Q11",
+      "priority": "P2",
+      "title": "Ctrl-click openers are unreachable through normal hit testing",
+      "type": "Interaction regression",
+      "observed": "Inline link, URL card, and enriched Markdown-file card clicks emitted no open requests. The anchor computed pointer-events was none.",
+      "impact": "The callbacks exist, but clickable wrappers live below the actual event target. Cmd-click is separately unsupported.",
+      "code": [
+        "media/main.css:109",
+        "media/main.js:337",
+        "media/main.js:1938",
+        "media/main.js:1995"
+      ]
+    },
+    {
+      "id": "Q07",
+      "priority": "P2",
+      "title": "Ordinary clipboard content is ignored",
+      "type": "Documented native creation gap",
+      "observed": "A plain-text clipboard response created zero cards.",
+      "impact": "Canvas copy/paste is confined to our private _vsob envelope; native text/URL creation and native-format interchange are missing.",
+      "code": [
+        "media/main.js:902",
+        "media/main.js:930"
+      ]
+    },
+    {
+      "id": "Q08",
+      "priority": "P2",
+      "title": "Valid non-canvas JSON crashes model construction",
+      "type": "Validation",
+      "observed": "The JSON null caused TypeError at nodes access instead of a validation error model.",
+      "impact": "Parsing succeeds without validating the root shape; rendering assumes a usable object.",
+      "code": [
+        "src/modelBuilder.ts:43",
+        "src/modelBuilder.ts:54"
+      ]
+    },
+    {
+      "id": "Q09",
+      "priority": "P2",
+      "title": "Nested group rectangles are left behind",
+      "type": "Documented native group gap",
+      "observed": "Moving the outer group by (60,70) also moved its child card, but the inner group remained at (40,40).",
+      "impact": "Nested visual grouping breaks during parent movement; the same containment helper also affects copying.",
+      "code": [
+        "media/main.js:1211",
+        "media/main.js:1292",
+        "media/main.js:878"
+      ]
+    },
+    {
+      "id": "Q10",
+      "priority": "P2",
+      "title": "Group deletion leaves a dangling connection",
+      "type": "Graph consistency",
+      "observed": "After deleting the group, a saved edge still referenced its missing ID and one stale edge remained visible.",
+      "impact": "Imported group-connected canvases can become inconsistent on deletion.",
+      "code": [
+        "media/main.js:1118"
+      ]
+    },
+    {
+      "id": "Q12",
+      "priority": "P2",
+      "title": "Long card content cannot be scrolled with the wheel",
+      "type": "Documented native interaction gap",
+      "observed": "The selected card overflowed, but wheel input left its content scrollTop at 0 and panned the viewport.",
+      "impact": "Long previews are clipped without normal wheel access to the hidden content.",
+      "code": [
+        "media/main.js:260",
+        "media/main.css:109"
+      ]
+    }
+  ],
+  "browser_probes": [
+    {
+      "id": "Q01",
+      "probe": "Move a node with root metadata and underscore-prefixed node data",
+      "observed": {
+        "rootMetadataRetained": false,
+        "underscoreNodeFieldRetained": false,
+        "ordinaryNodeFieldRetained": true
+      }
+    },
+    {
+      "id": "Q02",
+      "probe": "Render standalone heading and fenced code text cards",
+      "observed": {
+        "headingElementCount": 0,
+        "codeBlockCount": 0,
+        "text": "# Heading\n\nParagraph\n```js\nconst n = 1;\n```"
+      }
+    },
+    {
+      "id": "Q03",
+      "probe": "Valid canvas becomes invalid, then double-click its empty area",
+      "observed": {
+        "editableDespiteError": true,
+        "emittedNodeIds": [
+          "old",
+          "a1c4ff9e6d25819a782111adb3b24e2f"
+        ],
+        "staleOriginalNodeIncluded": true
+      }
+    },
+    {
+      "id": "Q04",
+      "probe": "External model arrives during text editing, then finish local edit",
+      "observed": {
+        "savedText": "Local edit",
+        "externalTextRetained": false,
+        "externalAddedNodeRetained": false
+      }
+    },
+    {
+      "id": "Q05",
+      "probe": "Ctrl-click an inline Markdown hyperlink using real hit testing",
+      "observed": {
+        "openExternalMessages": 0,
+        "pointerEvents": "none"
+      }
+    },
+    {
+      "id": "Q06",
+      "probe": "Ctrl-click a native link card using real hit testing",
+      "observed": {
+        "openExternalMessages": 0,
+        "displayedText": "https://obsidian.md\nNot supported"
+      }
+    },
+    {
+      "id": "Q07",
+      "probe": "Extension bridge returns a plain-text clipboard payload",
+      "observed": {
+        "newCardsCreated": 0
+      }
+    },
+    {
+      "id": "Q08",
+      "probe": "Build a model from valid JSON null instead of a canvas object",
+      "observed": {
+        "httpStatus": 500,
+        "body": "TypeError: Cannot read properties of null (reading 'nodes')"
+      }
+    },
+    {
+      "id": "Q09",
+      "probe": "Drag the outer group containing an inner group and a card",
+      "observed": {
+        "positions": [
+          {
+            "id": "outer",
+            "x": 60,
+            "y": 70
+          },
+          {
+            "id": "inner",
+            "x": 40,
+            "y": 40
+          },
+          {
+            "id": "child",
+            "x": 140,
+            "y": 170
+          }
+        ]
+      }
+    },
+    {
+      "id": "Q10",
+      "probe": "Delete a group with an imported connection",
+      "observed": {
+        "nodeIds": [
+          "card"
+        ],
+        "edges": [
+          {
+            "id": "edge",
+            "fromNode": "group",
+            "toNode": "card"
+          }
+        ],
+        "visibleEdgeElements": 1
+      }
+    },
+    {
+      "id": "Q11",
+      "probe": "Ctrl-click an enriched Markdown file card",
+      "observed": {
+        "openFileMessages": 0
+      }
+    },
+    {
+      "id": "Q12",
+      "probe": "Wheel over the overflowing content of a selected card",
+      "observed": {
+        "overflow": true,
+        "contentScrollTop": 0,
+        "viewportPanned": true
+      }
+    }
+  ],
+  "algorithm_probe": {
+    "feature": "X04",
+    "moving_width": 101,
+    "target_width": 200,
+    "raw_dx": 349,
+    "snapped_dx": 349.5,
+    "integer": false
+  },
+  "remediation": {
+    "branch": "codex/canvas-parity-fixes",
+    "packageVersion": "1.0.0",
+    "scope": "Confirmed findings Q01–Q12 and source-confirmed compatibility/synchronization issues; full feature-gap matrix remains backlog",
+    "report": "docs/obsidian-canvas-parity.md#remediation-branch",
+    "baselineObservations": "docs/obsidian-canvas-probes.json",
+    "validation": {
+      "unitAndProviderTests": 28,
+      "browserTests": 29,
+      "realVSCodeHostChecks": 6,
+      "vsixVerified": true
+    }
+  }
+}
