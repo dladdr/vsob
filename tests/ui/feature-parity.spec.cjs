@@ -149,7 +149,7 @@ test("resize snaps to other edges, Space bypasses and Shift preserves aspect rat
   await page.mouse.move(box.x + 297, box.y + 297, { steps: 6 });
   await expect(page.locator("#snap-guides line")).not.toHaveCount(0);
   await page.mouse.up();
-  expect((await data(page)).nodes[0]).toMatchObject({
+  expect((await data(page)).nodes.find((n) => n.id === "a")).toMatchObject({
     width: 300,
     height: 300,
   });
@@ -161,7 +161,7 @@ test("resize snaps to other edges, Space bypasses and Shift preserves aspect rat
   await page.mouse.move(resized.x + 350, resized.y + 320, { steps: 5 });
   await page.mouse.up();
   await page.keyboard.up("Shift");
-  const a = (await data(page)).nodes[0];
+  const a = (await data(page)).nodes.find((n) => n.id === "a");
   expect(a.width).toBe(a.height);
 });
 
@@ -454,7 +454,9 @@ test("nonstandard palette choices save portable hex colors on cards and connecti
   await card(page, "a").click();
   await page.locator('#node-toolbar [data-action="color"]').click();
   await page.locator('#color-picker [data-color="7"]').click();
-  expect((await data(page)).nodes[0].color).toBe("#027aff");
+  expect((await data(page)).nodes.find((n) => n.id === "a").color).toBe(
+    "#027aff",
+  );
   await page.evaluate(() => window.CanvasApp.selectEdge("e"));
   await page.locator('#edge-toolbar [data-action="color"]').click();
   await page.locator('#edge-color-picker [data-color="8"]').click();
@@ -583,7 +585,7 @@ test("enabling read-only on a pristine canvas with omitted arrays needs no recov
   ).toBeUndefined();
 });
 
-test("PNG export includes local group background pixels for cover, ratio and repeat, and hides them in privacy mode", async ({
+test("PNG export includes local group background pixels for cover, ratio and repeat, and preserves them in privacy mode", async ({
   page,
 }) => {
   await render(page, {
@@ -647,9 +649,294 @@ test("PNG export includes local group background pixels for cover, ratio and rep
   });
   for (const style of ["cover", "ratio", "repeat"]) {
     expect(samples[style].center).toEqual([231, 17, 41, 255]);
-    expect(samples[style].privacy).not.toEqual([231, 17, 41, 255]);
+    expect(samples[style].privacy).toEqual([231, 17, 41, 255]);
   }
   expect(samples.cover.corner).toEqual([231, 17, 41, 255]);
   expect(samples.repeat.corner).toEqual([231, 17, 41, 255]);
   expect(samples.ratio.corner).not.toEqual([231, 17, 41, 255]);
+});
+
+test("justify fills the full selected bounds in the chosen dimension", async ({
+  page,
+}) => {
+  await render(page, {
+    nodes: [item("a", 0, 20, 180, 100), item("b", 300, 200, 100, 200)],
+  });
+  await page.keyboard.press("Control+a");
+  await page.locator("#canvas-layout").selectOption("justify-x");
+  let nodes = (await data(page)).nodes;
+  expect(nodes.map((n) => ({ x: n.x, width: n.width }))).toEqual([
+    { x: 0, width: 400 },
+    { x: 0, width: 400 },
+  ]);
+  expect(nodes.map((n) => n.y)).toEqual([20, 200]);
+  await page.locator("#canvas-layout").selectOption("justify-y");
+  nodes = (await data(page)).nodes;
+  expect(nodes.map((n) => ({ y: n.y, height: n.height }))).toEqual([
+    { y: 20, height: 380 },
+    { y: 20, height: 380 },
+  ]);
+});
+
+test("Escape finishes text and connection label edits, and Remove label removes both label aliases", async ({
+  page,
+}) => {
+  await render(page, {
+    nodes: [item("a", 0, 0), item("b", 320, 0)],
+    edges: [{ id: "e", fromNode: "a", toNode: "b", text: "Legacy label" }],
+  });
+  await card(page, "a").dblclick();
+  await page.locator(".node-text-editor").fill("Keep this draft");
+  await page.locator(".node-text-editor").press("Escape");
+  expect((await data(page)).nodes.find((n) => n.id === "a").text).toBe(
+    "Keep this draft",
+  );
+  await expect(page.locator(".node-text-editor")).toHaveCount(0);
+  await page.evaluate(() => {
+    window.CanvasApp.selectEdge("e");
+    window.CanvasApp.editEdge();
+  });
+  await page.locator(".edge-label-editor").fill("Keep label");
+  await page.locator(".edge-label-editor").press("Escape");
+  expect((await data(page)).edges[0].label).toBe("Keep label");
+  await page.getByRole("button", { name: "Remove label", exact: true }).click();
+  expect((await data(page)).edges[0]).not.toHaveProperty("label");
+  expect((await data(page)).edges[0]).not.toHaveProperty("text");
+});
+
+test("Ctrl and Cmd plus Y redo after pending edits flush and respect read-only", async ({
+  page,
+}) => {
+  await render(page, { nodes: [item("a", 0, 0)] });
+  await page.keyboard.press("Control+y");
+  await page.keyboard.press("Meta+y");
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.bridgeMessages
+          .filter((m) => m.type === "history")
+          .map((m) => m.direction),
+      ),
+    )
+    .toEqual(["redo", "redo"]);
+  await page.evaluate(() =>
+    window.postMessage(
+      { type: "settingsChanged", settings: { readOnly: true } },
+      location.origin,
+    ),
+  );
+  await expect(page.locator("body")).toHaveClass(/canvas-read-only/);
+  await page.keyboard.press("Control+y");
+  expect(
+    await page.evaluate(() =>
+      window.bridgeMessages.filter((m) => m.type === "history"),
+    ),
+  ).toHaveLength(2);
+});
+
+test("selecting a card persists front order after deselection; read-only selection keeps the file unchanged", async ({
+  page,
+}) => {
+  await render(page, {
+    nodes: [item("a", 0, 0, 200, 200), item("b", 100, 100, 200, 200)],
+  });
+  let box = await card(page, "a").boundingBox();
+  await page.mouse.click(box.x + 30, box.y + 30);
+  expect((await data(page)).nodes.map((n) => n.id)).toEqual(["b", "a"]);
+  await page.mouse.click(850, 350);
+  expect(
+    await page.evaluate(() => {
+      const r = window.CanvasApp.getNodeElement("a").getBoundingClientRect();
+      return document.elementFromPoint(r.x + 150, r.y + 150).closest(".node")
+        .dataset.nodeId;
+    }),
+  ).toBe("a");
+  await render(page, {
+    nodes: [item("a", 0, 0, 200, 200), item("b", 100, 100, 200, 200)],
+  });
+  await page.evaluate(() =>
+    window.postMessage(
+      { type: "settingsChanged", settings: { readOnly: true } },
+      location.origin,
+    ),
+  );
+  box = await card(page, "a").boundingBox();
+  await page.mouse.click(box.x + 30, box.y + 30);
+  expect((await data(page)).nodes.map((n) => n.id)).toEqual(["a", "b"]);
+});
+
+test("native graph paste supports prototype-shaped IDs and rejects malformed graphs without changing the document", async ({
+  page,
+}) => {
+  await render(page, { nodes: [item("existing", 0, 0)] });
+  const clipboard = {
+    nodes: [item("__proto__", 0, 0), item("target", 200, 0)],
+    edges: [{ id: "e", fromNode: "__proto__", toNode: "target" }],
+  };
+  await page.evaluate(
+    (text) =>
+      window.postMessage({ type: "clipboardContent", text }, location.origin),
+    JSON.stringify(clipboard),
+  );
+  await expect(page.locator("#nodes>.node")).toHaveCount(3);
+  let current = await data(page);
+  expect(current.edges).toHaveLength(1);
+  expect(current.nodes.some((n) => n.id === current.edges[0].fromNode)).toBe(
+    true,
+  );
+  const before = JSON.stringify(current);
+  for (const malformed of [
+    { nodes: [item("bad", 0, 0)], edges: {} },
+    {
+      nodes: [item("bad", 0, 0)],
+      edges: [{ id: "bad", fromNode: "bad", toNode: "missing" }],
+    },
+    { nodes: [item("same", 0, 0), item("same", 200, 0)], edges: [] },
+  ]) {
+    await page.evaluate(
+      (text) =>
+        window.postMessage({ type: "clipboardContent", text }, location.origin),
+      JSON.stringify(malformed),
+    );
+  }
+  await expect(page.locator("#status")).toHaveText(
+    "Invalid canvas clipboard data",
+  );
+  expect(JSON.stringify(await data(page))).toBe(before);
+});
+
+test("connection drag snaps to the padded boundary of groups and read-only cancels pending creation", async ({
+  page,
+}) => {
+  await render(page, {
+    nodes: [
+      item("a", 0, 0),
+      {
+        id: "g",
+        type: "group",
+        x: 320,
+        y: 100,
+        width: 300,
+        height: 250,
+        label: "Target group",
+      },
+    ],
+  });
+  await card(page, "a").click();
+  let port = await card(page, "a")
+      .locator(".connection-port-right")
+      .boundingBox(),
+    group = await card(page, "g").boundingBox();
+  await page.mouse.move(port.x + port.width / 2, port.y + port.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(group.x - 5, group.y + group.height / 2, { steps: 8 });
+  await page.mouse.up();
+  expect((await data(page)).edges[0]).toMatchObject({
+    fromNode: "a",
+    toNode: "g",
+  });
+  await expect(page.locator("#connect-context-menu")).toHaveCount(0);
+  await card(page, "a").click();
+  port = await card(page, "a").locator(".connection-port-bottom").boundingBox();
+  await page.mouse.move(port.x + port.width / 2, port.y + port.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(950, 550, { steps: 5 });
+  await page.mouse.up();
+  await expect(page.locator("#connect-context-menu")).toBeVisible();
+  await page.evaluate(() =>
+    window.postMessage(
+      { type: "settingsChanged", settings: { readOnly: true } },
+      location.origin,
+    ),
+  );
+  await expect(page.locator("#connect-context-menu")).toHaveCount(0);
+  await expect(page.locator(".edge-temp-group")).toHaveCount(0);
+  expect((await data(page)).nodes).toHaveLength(2);
+});
+
+test("export preview shows size before saving and actual logo appears at bottom left", async ({
+  page,
+}) => {
+  await render(page, {
+    nodes: [{ ...item("a", 0, 0, 300, 180), text: "Private text" }],
+  });
+  await page.locator('[data-action="export"]').click();
+  await expect(page.locator('#canvas-export [role="status"]')).toContainText(
+    "Estimated PNG size:",
+  );
+  await expect(page.locator("#canvas-export [data-export]")).toBeEnabled();
+  expect(
+    await page.evaluate(() =>
+      window.bridgeMessages.filter((m) => m.action === "exportPNG"),
+    ),
+  ).toHaveLength(0);
+  const result = await page.evaluate(async () => {
+    const image = await window.CanvasApp.exportPNG({
+      area: "all",
+      resolution: 1,
+      privacy: true,
+      logo: true,
+      previewOnly: true,
+    });
+    const bitmap = await createImageBitmap(await (await fetch(image)).blob());
+    const c = document.createElement("canvas");
+    c.width = bitmap.width;
+    c.height = bitmap.height;
+    c.getContext("2d").drawImage(bitmap, 0, 0);
+    const pixels = c
+      .getContext("2d")
+      .getImageData(16, bitmap.height - 56, 40, 40).data;
+    let purple = 0;
+    for (let i = 0; i < pixels.length; i += 4)
+      if (
+        pixels[i] > pixels[i + 1] * 1.1 &&
+        pixels[i + 2] > pixels[i + 1] * 1.15
+      )
+        purple++;
+    return purple;
+  });
+  expect(result).toBeGreaterThan(100);
+});
+
+test('front-order save acknowledgements preserve selection and external deletion filters removed IDs',async({page})=>{
+  const original={nodes:[item('a',0,0),item('b',320,0)],edges:[]};await render(page,original);
+  await page.evaluate(data=>window.postMessage({type:'render',version:1,model:{data,sourceData:data}},location.origin),original);
+  await card(page,'a').click();
+  await expect.poll(()=>page.evaluate(()=>window.bridgeMessages.filter(m=>m.type==='updateCanvas').length)).toBeGreaterThan(0);
+  const save=await page.evaluate(()=>window.bridgeMessages.filter(m=>m.type==='updateCanvas').at(-1));
+  await page.evaluate(message=>window.postMessage(message,location.origin),{type:'saved',version:2,requestId:save.requestId,model:{data:save.data,sourceData:save.data}});
+  await expect(card(page,'a')).toHaveClass(/node-selected/);expect(await page.evaluate(()=>window.CanvasApp.getSelectedIds())).toEqual(['a']);
+  await card(page,'b').click({modifiers:['Shift']});
+  const external={...save.data,nodes:save.data.nodes.filter(n=>n.id==='a')};
+  await page.evaluate(data=>window.postMessage({type:'render',version:3,model:{data,sourceData:data}},location.origin),external);
+  await expect(page.locator('.node-selected')).toHaveCount(1);expect(await page.evaluate(()=>window.CanvasApp.getSelectedIds())).toEqual(['a']);
+});
+
+test('model refresh preserves a selected connection and clears it when removed',async({page})=>{
+  const original={nodes:[item('a',0,0),item('b',320,0)],edges:[{id:'e',fromNode:'a',toNode:'b'}]};await render(page,original);
+  await page.evaluate(()=>window.CanvasApp.selectEdge('e'));
+  await page.evaluate(data=>window.postMessage({type:'render',model:{data,sourceData:data}},location.origin),original);
+  await expect(page.locator('.edge-selected')).toHaveCount(1);expect(await page.evaluate(()=>window.CanvasApp.getSelectedEdge())).toBe('e');
+  const external={...original,edges:[]};await page.evaluate(data=>window.postMessage({type:'render',model:{data,sourceData:data}},location.origin),external);
+  await expect(page.locator('.edge-selected')).toHaveCount(0);expect(await page.evaluate(()=>window.CanvasApp.getSelectedEdge())).toBeNull();
+});
+
+test('a cold double-click on a background card preserves the pressed DOM and starts editing',async({page})=>{
+  await render(page,{nodes:[item('a',0,0,240,180),item('b',100,100,240,180)]});
+  await card(page,'a').dblclick({position:{x:30,y:30}});
+  await expect(page.locator('.node-text-editor')).toBeFocused();
+  await page.locator('.node-text-editor').fill('Cold double-click draft');await page.locator('.node-text-editor').press('Escape');
+  expect((await data(page)).nodes.find(n=>n.id==='a').text).toBe('Cold double-click draft');
+});
+
+test('selecting a group leaves its contained cards visible and reachable',async({page})=>{
+  await render(page,{nodes:[{id:'group',type:'group',label:'Group',x:0,y:0,width:400,height:300,color:'6'},item('child',60,80)]});
+  await card(page,'group').locator('.group-label').click();
+  expect(await page.evaluate(()=>{const r=window.CanvasApp.getNodeElement('child').getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2).closest('.node').dataset.nodeId;})).toBe('child');
+  await card(page,'child').click();expect(await page.evaluate(()=>window.CanvasApp.getSelectedIds())).toEqual(['child']);
+});
+
+test('Shift-clicking the last selected card clears the toolbar',async({page})=>{
+  await render(page,{nodes:[item('a',0,0)]});await card(page,'a').click();await expect(page.locator('#node-toolbar')).toBeVisible();
+  await card(page,'a').click({modifiers:['Shift']});await expect(page.locator('.node-selected')).toHaveCount(0);await expect(page.locator('#node-toolbar')).toBeHidden();
 });

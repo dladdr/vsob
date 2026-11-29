@@ -72,6 +72,29 @@ export async function workspaceAction(
     width: 300,
     height: 220,
   });
+  // Share the same bounded traversal for folder picker and Explorer drops.
+  const collectFiles = async (roots: vscode.Uri[]): Promise<vscode.Uri[]> => {
+    const files = new Map<string, vscode.Uri>();
+    const visited = new Set<string>();
+    const walk = async (uri: vscode.Uri): Promise<void> => {
+      if (visited.has(uri.toString())) return;
+      visited.add(uri.toString());
+      const kind = (await vscode.workspace.fs.stat(uri)).type;
+      if (kind & vscode.FileType.SymbolicLink) return;
+      if (kind & vscode.FileType.Directory) {
+        for (const [name] of await vscode.workspace.fs.readDirectory(uri)) {
+          if (name.startsWith(".") || name === "node_modules") continue;
+          await walk(vscode.Uri.joinPath(uri, name));
+        }
+      } else if (kind & vscode.FileType.File) {
+        files.set(uri.toString(), uri);
+        if (files.size > 2000)
+          throw new Error("Folder contains more than 2,000 files. Import a smaller folder.");
+      }
+    };
+    for (const uri of roots) await walk(uri);
+    return [...files.values()];
+  };
   if (action === "pickBackground") {
     const selected = await vscode.window.showOpenDialog({
       canSelectFiles: true,
@@ -106,20 +129,7 @@ export async function workspaceAction(
       openLabel: "Import folder",
     });
     if (!folders?.length) return { nodes: [] };
-    const files: vscode.Uri[] = [];
-    const walk = async (uri: vscode.Uri): Promise<void> => {
-      for (const [name, kind] of await vscode.workspace.fs.readDirectory(uri)) {
-        if (name.startsWith(".") || name === "node_modules") continue;
-        const child = vscode.Uri.joinPath(uri, name);
-        if (kind === vscode.FileType.Directory) await walk(child);
-        else if (kind === vscode.FileType.File) files.push(child);
-        if (files.length > 2000)
-          throw new Error(
-            "Folder contains more than 2,000 files. Import a smaller folder.",
-          );
-      }
-    };
-    await walk(folders[0]);
+    const files = await collectFiles(folders);
     const nodes = files.map(fileNode);
     if (nodes.length)
       nodes.unshift({
@@ -165,10 +175,7 @@ export async function workspaceAction(
       .filter((value: unknown) => typeof value === "string")
       .map((value: string) => vscode.Uri.parse(value))
       .filter((uri: vscode.Uri) => uri.scheme === "file");
-    const files: vscode.Uri[] = [];
-    for (const uri of uris)
-      if ((await vscode.workspace.fs.stat(uri)).type === vscode.FileType.File)
-        files.push(uri);
+    const files = await collectFiles(uris);
     return { nodes: files.map(fileNode) };
   }
   if (action === "refresh") return { refresh: true };
@@ -204,7 +211,8 @@ export async function workspaceAction(
     if (!(await vscode.workspace.applyEdit(edit)))
       throw new Error("Unable to create note. The target may already exist.");
     const created = await vscode.workspace.openTextDocument(target);
-    await created.save();
+    if (!(await created.save()))
+      throw new Error("Unable to save the new note. The original text card was kept; the new note remains open for recovery.");
     return {
       nodeId: node.id,
       file: toReference(target),

@@ -66,7 +66,7 @@ function setup(settings = {}) {
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
     Position: class {},
     Range: class {},
-    FileType: { File: 1, Directory: 2 },
+    FileType: { File: 1, Directory: 2, SymbolicLink: 64 },
     WorkspaceEdit: class {
       changes = [];
       createFile(u, options) {
@@ -100,6 +100,7 @@ function setup(settings = {}) {
       fs: {
         readDirectory: async (u) => entries.get(u.fsPath) || [],
         stat: async (u) => {
+          if (entries.has(u.fsPath)) return { type: 2 };
           if (u.fsPath.includes("exists")) return { type: 1 };
           if (u.fsPath.endsWith("missing")) throw new Error("missing");
           return { type: 1 };
@@ -315,4 +316,22 @@ test("embedded Save note waits for disk persistence and rejects a failed save", 
     /could not be saved to disk/,
   );
   assert.equal(h.note.text, "kept dirty buffer");
+});
+
+
+test("Explorer folder drops recursively import files once, skipping hidden entries", async () => {
+  const h = setup();
+  const result = await h.workspaceAction(h.document, {
+    action: "dropFiles", uris: ["file:///vault/folder", "file:///vault/folder/note.md"],
+  });
+  assert.deepEqual(Array.from(result.nodes, node => node.file), ["folder/note.md", "folder/nested/image.png"]);
+});
+
+test("failed note save keeps the original text card instead of converting it", async () => {
+  const h = setup();
+  h.setTarget(h.uri("/vault/new.md"));
+  h.note.save = async () => false;
+  await assert.rejects(h.workspaceAction(h.document, { action: "createNote", nodeId: "text" }), /Unable to save the new note/);
+  assert.equal(h.data.nodes[0].type, "text");
+  assert.equal(h.data.nodes[0].text, "# hello");
 });

@@ -76,22 +76,37 @@ export interface ResolveResult {
 
 /**
  * Resolve a file reference from a canvas node to an actual URI.
- * JSON Canvas paths are vault-relative. Prefer the containing workspace root,
- * then the other workspace roots, then legacy canvas-relative paths. A basename
+ * Obsidian file references are vault-relative. Prefer the containing workspace root,
+ * using the originating canvas configuration even in transcluded notes. An explicit
+ * vault root is authoritative; otherwise try other workspace roots and legacy
+ * canvas-relative paths. A basename
  * fallback is safe only when exactly one matching file exists.
  */
 export async function resolveFileUri(
   baseDir: string,
   filePath: string,
   workspaceFolders: readonly vscode.WorkspaceFolder[],
+  resolutionScope?: vscode.Uri,
 ): Promise<ResolveResult> {
   const normalized = path.normalize(filePath);
   const tried: string[] = [];
 
+  const scopeDirectory = resolutionScope
+    ? path.dirname(resolutionScope.fsPath)
+    : baseDir;
+  const containingFolder = [...workspaceFolders]
+    .filter((folder) => {
+      const relative = path.relative(folder.uri.fsPath, scopeDirectory);
+      return relative === "" ||
+        (!relative.startsWith(`..${path.sep}`) &&
+          relative !== ".." &&
+          !path.isAbsolute(relative));
+    })
+    .sort((a, b) => b.uri.fsPath.length - a.uri.fsPath.length)[0];
   let configuredRoot = "";
   try {
     configuredRoot = vscode.workspace
-      .getConfiguration("obsidianCanvas")
+      .getConfiguration("obsidianCanvas", resolutionScope || vscode.Uri.file(baseDir))
       .get<string>("vaultRoot", "");
   } catch {
     /* Older mocks and hosts. */
@@ -100,12 +115,15 @@ export async function resolveFileUri(
     const root = path.isAbsolute(configuredRoot)
       ? configuredRoot
       : path.resolve(
-          workspaceFolders[0]?.uri.fsPath || baseDir,
+          containingFolder?.uri.fsPath || scopeDirectory,
           configuredRoot,
         );
     const candidate = path.resolve(root, normalized);
     tried.push(candidate);
     if (fsExists(candidate)) return { uri: vscode.Uri.file(candidate), tried };
+    // An explicit vault is authoritative. A similarly named file in another
+    // workspace must never be shown or edited in place of a missing vault note.
+    return { uri: null, tried };
   }
 
   const folders = [...workspaceFolders].sort((a, b) => {

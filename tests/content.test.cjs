@@ -89,16 +89,29 @@ test("malicious, unsupported and circular expressions are rejected", () => {
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-function modelHarness(files) {
+function modelHarness(files, options = {}) {
   const uri = (p) => ({ fsPath: p, toString: () => p });
   const vscode = {
+    Uri: { file: uri },
+    RelativePattern: class {
+      constructor(baseUri, pattern) {
+        this.baseUri = baseUri;
+        this.pattern = pattern;
+      }
+    },
     commands: {
       executeCommand: async (_command, text) => "<p>" + text + "</p>",
     },
     workspace: {
-      workspaceFolders: [{ uri: uri("/vault") }],
+      workspaceFolders: (options.folders || ["/vault"]).map((folder) => ({
+        uri: uri(folder),
+      })),
+      getConfiguration: options.getConfiguration,
       textDocuments: [],
-      findFiles: async () => Object.keys(files).map(uri),
+      findFiles: async (pattern) => {
+        if (options.patterns) options.patterns.push(pattern);
+        return Object.keys(files).map(uri);
+      },
       fs: {
         readFile: async (u) => Buffer.from(files[u.fsPath]),
         stat: async (u) => ({ size: Buffer.byteLength(files[u.fsPath]) }),
@@ -116,14 +129,18 @@ function modelHarness(files) {
         if (name === "./contentModel") return require("../out/contentModel");
         if (name === "./utils")
           return {
-            resolveFileUri: async (base, file) => ({
-              uri:
-                files[file] !== undefined
-                  ? uri(file)
-                  : files["/vault/" + file] !== undefined
-                    ? uri("/vault/" + file)
-                    : null,
-            }),
+            resolveFileUri: async (base, file, folders, scope) => {
+              if (options.resolutionScopes)
+                options.resolutionScopes.push(scope.fsPath);
+              return {
+                uri:
+                  files[file] !== undefined
+                    ? uri(file)
+                    : files["/vault/" + file] !== undefined
+                      ? uri("/vault/" + file)
+                      : null,
+              };
+            },
             readTextFile: async (u) => files[u.fsPath],
             isImageFile: (filename) => mediaKind(filename) === "image",
             getImageMime: () => "image/png",
@@ -137,7 +154,7 @@ function modelHarness(files) {
   return (nodes) =>
     exports.buildModel(
       {
-        uri: uri("/vault/board.canvas"),
+        uri: uri(options.documentPath || "/vault/board.canvas"),
         getText: () => JSON.stringify({ nodes }),
       },
       {
@@ -327,4 +344,125 @@ test("Bases list expressions support map, filter, reduce and lazy guarded branch
     ),
     3,
   );
+});
+
+test("heading and block narrowing options exclude code samples and preserve target references", () => {
+  const { listSubpaths } = require("../out/contentModel");
+  assert.deepEqual(
+    listSubpaths(
+      "# Title\n## Another ###\nBody ^block-id\n```md\n# Fake\nCode ^fake\n```",
+    ),
+    [
+      { type: "heading", label: "Title", subpath: "#Title" },
+      { type: "heading", label: "Another", subpath: "#Another" },
+      { type: "block", label: "block-id", subpath: "#^block-id" },
+    ],
+  );
+});
+
+test("Bases resolves folder-scoped relative vaultRoot against its containing workspace folder", async () => {
+  const scopes = [];
+  const build = modelHarness(
+    {
+      "/second/Vault/Books.base": "views:\n  - type: table\n    name: Files\n",
+      "/second/Vault/Note.md": "Included",
+      "/first/Vault/Private.md": "Excluded",
+    },
+    {
+      folders: ["/first", "/second"],
+      documentPath: "/second/board.canvas",
+      getConfiguration: (_section, scope) => {
+        scopes.push(scope.fsPath);
+        return { get: () => "Vault" };
+      },
+    },
+  );
+  const model = await build([
+    { ...geometry, file: "/second/Vault/Books.base" },
+  ]);
+  const rows = model.data.nodes[0]._baseData.views[0].rows;
+  assert.deepEqual(scopes, ["/second/board.canvas"]);
+  assert.ok(rows.some((row) => row.path === "/second/Vault/Note.md"));
+  assert.ok(rows.every((row) => row.path.startsWith("/second/Vault/")));
+  assert.deepEqual([...model.watchRoots], ["/second/Vault"]);
+});
+test("model dependency collection covers group backgrounds, transcluded notes and missing wiki references", async () => {
+  const build = modelHarness({
+    "/vault/Texture.png": "pixels",
+    "/vault/Inner.md": "![[Deep]]",
+    "/vault/Deep.md": "Content",
+  });
+  const model = await build([
+    { ...geometry, id: "g", type: "group", background: "Texture.png" },
+    { ...geometry, id: "text", type: "text", text: "![[Inner]] [[Missing]]" },
+  ]);
+  assert.ok(model.dependencies.includes("/vault/Texture.png"));
+  assert.ok(model.dependencies.includes("/vault/Inner.md"));
+  assert.ok(model.dependencies.includes("/vault/Deep.md"));
+  assert.ok(model.watchRoots.includes("/vault"));
+});
+
+test("external configured vault Bases enumeration and nested links retain original canvas settings scope", async () => {
+  const patterns = [],
+    resolutionScopes = [],
+    configScopes = [];
+  const build = modelHarness(
+    {
+      "/external/Books.base": "views:\n  - type: table\n    name: Files\n",
+      "/external/Note.md": "![[/external/Deep.md]]",
+      "/external/Deep.md": "Nested",
+      "/workspace/Wrong.md": "Excluded",
+    },
+    {
+      folders: ["/workspace"],
+      documentPath: "/workspace/board.canvas",
+      patterns,
+      resolutionScopes,
+      getConfiguration: (_section, scope) => {
+        configScopes.push(scope.fsPath);
+        return { get: () => "/external" };
+      },
+    },
+  );
+  const model = await build([
+    { ...geometry, file: "/external/Books.base" },
+    { ...geometry, id: "note", file: "/external/Note.md" },
+  ]);
+  assert.equal(patterns[0].baseUri.fsPath, "/external");
+  assert.equal(patterns[0].pattern, "**/*");
+  assert.deepEqual(configScopes, ["/workspace/board.canvas"]);
+  assert.ok(resolutionScopes.length >= 3);
+  assert.ok(
+    resolutionScopes.every((scope) => scope === "/workspace/board.canvas"),
+  );
+  assert.ok(
+    model.data.nodes[0]._baseData.views[0].rows.every((row) =>
+      row.path.startsWith("/external/"),
+    ),
+  );
+});
+test("wiki examples inside code and escaped wiki markup remain literal instead of resolving/transcluding", async () => {
+  const build = modelHarness({ "/vault/Other.md": "Expanded contents" });
+  const text =
+    "`![[Other]]`\n``![[Other]] ` code``\n```md\n![[Other]]\n```\n~~~\n[[Other]]\n~~~\n\\[[Other]]\nReal ![[Other]]";
+  const model = await build([{ ...geometry, type: "text", text }]);
+  const html = model.data.nodes[0]._contentHtml;
+  assert.equal((html.match(/canvas-transclusion/g) || []).length, 1);
+  assert.match(html, /`!\[\[Other\]\]`/);
+  assert.match(html, /```md\n!\[\[Other\]\]\n```/);
+  assert.match(html, /\\\[\[Other\]\]/);
+});
+
+test("literal replacement marker text never collides with resolved wiki link placeholders", async () => {
+  const build = modelHarness({ "/vault/Note.md": "Note" });
+  const text =
+    "CANVASREPLACEMENT0END CANVASREPLACEMENTX0END [[Note|Correct link]]";
+  const model = await build([{ ...geometry, type: "text", text }]);
+  const html = model.data.nodes[0]._contentHtml;
+  assert.match(html, /CANVASREPLACEMENT0END CANVASREPLACEMENTX0END/);
+  assert.match(
+    html,
+    /<a href="#" data-canvas-file="\/vault\/Note.md" data-subpath="">Correct link<\/a>/,
+  );
+  assert.equal((html.match(/<a /g) || []).length, 1);
 });

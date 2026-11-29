@@ -805,3 +805,89 @@ export function summarizeValues(
     {},
   );
 }
+
+/** Discover native heading/block narrowing targets, ignoring fenced code examples. */
+export function listSubpaths(
+  text: string,
+): { type: "heading" | "block"; label: string; subpath: string }[] {
+  const result: {
+    type: "heading" | "block";
+    label: string;
+    subpath: string;
+  }[] = [];
+  let fence: string | undefined;
+  for (const line of text.split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length)
+        fence = undefined;
+      continue;
+    }
+    if (fence) continue;
+    const heading = /^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
+    if (heading)
+      result.push({
+        type: "heading",
+        label: heading[1],
+        subpath: "#" + heading[1],
+      });
+    const block = /(?:^|\s)\^([A-Za-z0-9-]+)\s*$/.exec(line);
+    if (block)
+      result.push({ type: "block", label: block[1], subpath: "#^" + block[1] });
+  }
+  return result;
+}
+
+/** Mark Markdown code spans/fences so wikilinks in examples remain literal. */
+export function markdownCodeMask(text: string): Uint8Array {
+  const mask = new Uint8Array(text.length);
+  let fence: string | undefined;
+  for (const match of text.matchAll(/.*(?:\r?\n|$)/g)) {
+    if (!match[0]) continue;
+    const start = match.index!,
+      line = match[0];
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)/.exec(line);
+    if (fence) {
+      mask.fill(1, start, start + line.length);
+      if (
+        marker &&
+        marker[1][0] === fence[0] &&
+        marker[1].length >= fence.length &&
+        !marker[2].trim()
+      )
+        fence = undefined;
+    } else if (marker) {
+      fence = marker[1];
+      mask.fill(1, start, start + line.length);
+    }
+  }
+  function escaped(index: number) {
+    let backslashes = 0;
+    for (let at = index - 1; at >= 0 && text[at] === "\\"; at--) backslashes++;
+    return backslashes % 2 === 1;
+  }
+  for (let index = 0; index < text.length; index++) {
+    if (mask[index] || text[index] !== "`" || escaped(index)) continue;
+    let end = index + 1;
+    while (text[end] === "`") end++;
+    const size = end - index;
+    let cursor = end;
+    while (cursor < text.length) {
+      if (mask[cursor]) break;
+      if (text[cursor] !== "`") {
+        cursor++;
+        continue;
+      }
+      let next = cursor + 1;
+      while (text[next] === "`") next++;
+      if (next - cursor === size) {
+        mask.fill(1, index, next);
+        index = next - 1;
+        break;
+      }
+      cursor = next;
+    }
+  }
+  return mask;
+}

@@ -1,6 +1,9 @@
 /* Canvas navigation, layout, connection editing and export controls. */
 (function () {
   "use strict";
+  var logoUri =
+    (window.CanvasContentConfig && window.CanvasContentConfig.logoUri) ||
+    new URL("canvas-icon.png", document.currentScript.src).href;
   function initialize() {
     var app = window.CanvasApp;
     if (!app || document.getElementById("canvas-controls")) return;
@@ -78,7 +81,7 @@
     var help = document.createElement("dialog");
     help.id = "canvas-help";
     help.innerHTML =
-      '<form method="dialog"><h2>Canvas controls</h2><p>Double-click: new card or edit. Shift-click: multiple selection. Ctrl/Cmd+A: select all. Delete: remove selection or connection.</p><p>Alt/Option-drag: duplicate. Shift-drag: lock one axis. Shift-resize: preserve aspect ratio. Drag any selected card’s resize handle to resize the selection.</p><p>Space or middle/right-drag: pan. Ctrl/Cmd/Space-wheel: zoom. Shift-wheel: horizontal pan. Space while dragging/resizing: bypass snapping.</p><p>Shift+1: fit canvas. Shift+2: fit selection. Arrow keys: move 1 pixel; Shift+Arrow: 10 pixels. Ctrl/Cmd+S: save. Ctrl/Cmd+Z: undo; Ctrl/Cmd+Shift+Z: redo.</p><p>Select a connection to follow it or drag either endpoint to reconnect. Drop an endpoint on empty canvas to disconnect. Read-only keeps navigation and export available.</p><button>Close</button></form>';
+      '<form method="dialog"><h2>Canvas controls</h2><p>Double-click: new card or edit. Shift-click: multiple selection. Ctrl/Cmd+A: select all. Delete: remove selection or connection.</p><p>Alt/Option-drag: duplicate. Shift-drag: lock one axis. Shift-resize: preserve aspect ratio. Drag any selected card’s resize handle to resize the selection.</p><p>Space or middle/right-drag: pan. Ctrl/Cmd/Space-wheel: zoom. Shift-wheel: horizontal pan. Space while dragging/resizing: bypass snapping.</p><p>Shift+1: fit canvas. Shift+2: fit selection. Arrow keys: move 1 pixel; Shift+Arrow: 10 pixels. Ctrl/Cmd+S: save. Ctrl/Cmd+Z: undo; Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y: redo.</p><p>Select a connection to follow it or drag either endpoint to reconnect. Drop an endpoint on empty canvas to disconnect. Read-only keeps navigation and export available.</p><button>Close</button></form>';
     document.body.appendChild(help);
     function bounds(nodes) {
       return {
@@ -177,12 +180,11 @@
               return s + n[size];
             }, 0);
           if (kind.startsWith("justify")) {
-            var dimension = Math.max(
-              10,
-              (end - start - gap * (nodes.length - 1)) / nodes.length,
-            );
-            nodes.forEach(function (n, i) {
-              n[axis] = Math.round(start + i * (dimension + gap));
+            var start = axis === "x" ? box.left : box.top;
+            var dimension =
+              axis === "x" ? box.right - box.left : box.bottom - box.top;
+            nodes.forEach(function (n) {
+              n[axis] = Math.round(start);
               n[size] = Math.round(dimension);
             });
           } else {
@@ -327,14 +329,18 @@
     window.addEventListener("keydown", function (e) {
       if (e.target.closest('input,textarea,select,[contenteditable="true"]'))
         return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        ["z", "y"].includes(e.key.toLowerCase())
+      ) {
         e.preventDefault();
         if (!app.isReadOnly()) {
           app.flush().then(function (ok) {
             if (ok !== false)
               app.sendMessage({
                 type: "history",
-                direction: e.shiftKey ? "redo" : "undo",
+                direction:
+                  e.key.toLowerCase() === "y" || e.shiftKey ? "redo" : "undo",
               });
           });
         }
@@ -454,6 +460,22 @@
         },
         true,
       );
+      control(
+        "Remove label",
+        function () {
+          app.mutate(function (data) {
+            var current = data.edges.find(function (e) {
+              return e.id === id;
+            });
+            if (current) {
+              delete current.label;
+              delete current.text;
+            }
+          });
+          app.selectEdge(id);
+        },
+        true,
+      );
       if (app.isReadOnly()) return;
       ["from", "to"].forEach(function (end) {
         var node = data.nodes.find(function (n) {
@@ -542,25 +564,117 @@
         dialog = document.createElement("dialog");
         dialog.id = "canvas-export";
         dialog.innerHTML =
-          '<form method="dialog"><h2>Export PNG</h2><label>Area <select name="area"><option value="all">Whole canvas</option><option value="viewport">Current viewport</option></select></label><label>Resolution <select name="resolution"><option value="1">1×</option><option value="2">2×</option><option value="3">3×</option></select></label><label><input name="privacy" type="checkbox"> Privacy mode (hide text and images)</label><label><input name="logo" type="checkbox" checked> Include logo</label><p role="status"></p><button type="button" data-export>Save PNG</button><button>Cancel</button></form>';
+          '<form method="dialog"><h2>Export PNG</h2><label>Area <select name="area"><option value="all">Whole canvas</option><option value="viewport">Current viewport</option></select></label><label>Resolution <select name="resolution"><option value="1">1×</option><option value="2">2×</option><option value="3">3×</option></select></label><label><input name="privacy" type="checkbox"> Privacy mode (hide text)</label><label><input name="logo" type="checkbox" checked> Include Obsidian logo</label><p role="status"></p><button type="button" data-export disabled>Save PNG</button><button>Cancel</button></form>';
         document.body.appendChild(dialog);
-        dialog.querySelector("[data-export]").onclick = async function () {
-          var form = dialog.querySelector("form"),
-            status = dialog.querySelector('[role="status"]');
+        var previewSequence = 0,
+          cached = null;
+        async function preview() {
+          var sequence = ++previewSequence,
+            form = dialog.querySelector("form"),
+            status = dialog.querySelector('[role="status"]'),
+            save = dialog.querySelector("[data-export]");
+          cached = null;
+          save.disabled = true;
+          status.textContent = "Calculating PNG size…";
           try {
-            status.textContent = "Rendering…";
-            await exportPNG({
+            var image = await exportPNG({
               area: form.elements.area.value,
               resolution: Number(form.elements.resolution.value),
               privacy: form.elements.privacy.checked,
               logo: form.elements.logo.checked,
+              previewOnly: true,
             });
-            status.textContent = "PNG sent to Save dialog.";
+            if (sequence !== previewSequence) return;
+            cached = image;
+            var bytes = Math.ceil(
+              ((image.length - image.indexOf(",") - 1) * 3) / 4,
+            );
+            status.textContent =
+              "Estimated PNG size: " +
+              (bytes >= 1048576
+                ? (bytes / 1048576).toFixed(2) + " MB"
+                : (bytes / 1024).toFixed(1) + " KB");
+            save.disabled = false;
+          } catch (error) {
+            if (sequence === previewSequence)
+              status.textContent = error.message;
+          }
+        }
+        dialog.addEventListener("change", preview);
+        dialog.previewPNG = preview;
+        dialog.querySelector("[data-export]").onclick = async function () {
+          if (!cached) return;
+          var status = dialog.querySelector('[role="status"]');
+          try {
+            if (window.CanvasWorkspace && window.CanvasWorkspace.perform) {
+              var result = await window.CanvasWorkspace.perform("exportPNG", {
+                data: cached,
+              });
+              status.textContent =
+                result && result.cancelled
+                  ? "Export cancelled."
+                  : result && result.saved ? "PNG export finished." : "PNG export failed. See the workspace message for details.";
+            } else
+              app.sendMessage({
+                type: "workspaceRequest",
+                requestId: "png-" + Date.now(),
+                action: "exportPNG",
+                data: cached,
+              });
           } catch (error) {
             status.textContent = error.message;
           }
         };
       }
+      dialog.showModal();
+      dialog.previewPNG();
+    }
+    function jumpToGroup(id) {
+      var data = app.getData();
+      if (!data) return;
+      if (
+        id &&
+        data.nodes.some(function (n) {
+          return n.id === id && n.type === "group";
+        })
+      ) {
+        app.select([id]);
+        app.fit([id]);
+        return;
+      }
+      var dialog = document.getElementById("canvas-group-jump");
+      if (dialog) dialog.remove();
+      dialog = document.createElement("dialog");
+      dialog.id = "canvas-group-jump";
+      var heading = document.createElement("h2");
+      heading.textContent = "Jump to group";
+      dialog.appendChild(heading);
+      data.nodes
+        .filter(function (n) {
+          return n.type === "group";
+        })
+        .forEach(function (n) {
+          var button = document.createElement("button");
+          button.textContent = n.label || "Untitled group";
+          button.onclick = function () {
+            app.select([n.id]);
+            app.fit([n.id]);
+            dialog.close();
+          };
+          dialog.appendChild(button);
+        });
+      if (dialog.children.length === 1) {
+        var empty = document.createElement("p");
+        empty.textContent = "This canvas has no groups.";
+        dialog.appendChild(empty);
+      }
+      var close = document.createElement("button");
+      close.textContent = "Cancel";
+      close.onclick = function () {
+        dialog.close();
+      };
+      dialog.appendChild(close);
+      document.body.appendChild(dialog);
       dialog.showModal();
     }
     async function exportPNG(options) {
@@ -642,13 +756,7 @@
           return false;
         }
       }
-      async function backgroundImage(element) {
-        if (!element) return null;
-        var imageStyle = getComputedStyle(element).backgroundImage;
-        var match = imageStyle.match(
-          /^url\((?:"([\s\S]*)"|'([\s\S]*)'|([^)]*))\)$/,
-        );
-        if (!match) return null;
+      async function loadExportImage(url) {
         var image = new Image();
         image.crossOrigin = "anonymous";
         return new Promise(function (resolve) {
@@ -664,8 +772,17 @@
             clearTimeout(timer);
             resolve(null);
           };
-          image.src = match[1] || match[2] || match[3];
+          image.src = url;
         });
+      }
+      async function backgroundImage(element) {
+        if (!element) return null;
+        var imageStyle = getComputedStyle(element).backgroundImage;
+        var match = imageStyle.match(
+          /^url\((?:"([\s\S]*)"|'([\s\S]*)'|([^)]*))\)$/,
+        );
+        if (!match) return null;
+        return loadExportImage(match[1] || match[2] || match[3]);
       }
       for (var group of data.nodes.filter(function (n) {
         return n.type === "group";
@@ -678,7 +795,7 @@
         ctx.fill();
         ctx.stroke();
         ctx.clip();
-        if (!options.privacy) {
+        {
           var background = await backgroundImage(app.getNodeElement(group.id));
           if (background && background.naturalWidth) {
             if (group.backgroundStyle === "repeat") {
@@ -782,7 +899,7 @@
         ctx.rect(node.x + 1, node.y + 1, node.width - 2, node.height - 2);
         ctx.clip();
         var element = app.getNodeElement(node.id);
-        if (!options.privacy && element) {
+        if (element) {
           var preview = element.querySelector("canvas.canvas-pdf-page, canvas");
           var image = element.querySelector("img");
           var video = element.querySelector("video");
@@ -813,12 +930,11 @@
           }
         }
         var text = options.privacy
-          ? node.type === "group"
-            ? "Group"
-            : "Item"
+          ? ""
           : node.text ||
             node.label ||
             node.url ||
+            (node.file && element && element.querySelector("canvas,video,audio,img") ? node.file.split("/").pop() : "") ||
             (element && element.querySelector(".node-content-wrap")
               ? element.querySelector(".node-content-wrap").textContent
               : node.file || "");
@@ -848,15 +964,12 @@
         ctx.restore();
       }
       if (options.logo) {
-        ctx.font = "bold 16px sans-serif";
-        ctx.fillStyle = "#b69afa";
-        ctx.fillText(
-          "◆ Obsidian Canvas",
-          area.x + 16,
-          area.y + area.height - 16,
-        );
+        var logo = await loadExportImage(logoUri);
+        if (logo)
+          safeDraw(logo, area.x + 16, area.y + area.height - 56, 40, 40);
       }
       var dataUrl = canvas.toDataURL("image/png");
+      if (options.previewOnly) return dataUrl;
       if (window.CanvasWorkspace && window.CanvasWorkspace.perform)
         await window.CanvasWorkspace.perform("exportPNG", { data: dataUrl });
       else
@@ -869,6 +982,20 @@
       return dataUrl;
     }
     app.exportPNG = exportPNG;
+    app.showExport = showExport;
+    app.jumpToGroup = jumpToGroup;
+    window.CanvasControls = {
+      showExport: showExport,
+      jumpToGroup: jumpToGroup,
+      exportPNG: exportPNG,
+    };
+    window.addEventListener("message", function (event) {
+      var message = event.data;
+      if (!message || message.type !== "canvasCommand") return;
+      if (message.command === "export" || message.command === "exportPNG")
+        showExport();
+      if (message.command === "jumpToGroup") jumpToGroup(message.groupId);
+    });
   }
   if (window.CanvasApp) initialize();
   else window.addEventListener("canvas-app-ready", initialize, { once: true });

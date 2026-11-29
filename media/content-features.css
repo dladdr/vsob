@@ -175,3 +175,31 @@
   max-width: 100%;
   max-height: 300px;
 }
+.canvas-content-dialog {
+  background: var(--vscode-editorWidget-background, #252332);
+  color: var(--vscode-editor-foreground, #ddd);
+  border: 1px solid #8888;
+  border-radius: 8px;
+  padding: 18px;
+  max-width: 600px;
+}
+.canvas-content-dialog input,
+.canvas-content-dialog select {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 10px 0;
+  padding: 6px;
+  background: var(--vscode-input-background, #17151f);
+  color: inherit;
+  border: 1px solid #8888;
+}
+.canvas-content-dialog button {
+  margin-right: 6px;
+}
+.canvas-content-header {
+  flex-wrap: wrap;
+}
+.canvas-content-header > .canvas-content-button {
+  font-size: 11px;
+}

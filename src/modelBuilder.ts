@@ -9,6 +9,8 @@ import {
   matchesFilter,
   BaseFile,
   summarizeValues,
+  listSubpaths,
+  markdownCodeMask,
 } from "./contentModel";
 import {
   getImageMime,
@@ -16,6 +18,18 @@ import {
   readTextFile,
   resolveFileUri,
 } from "./utils";
+
+interface Dependencies {
+  files: Set<string>;
+  roots: Set<string>;
+}
+function recordDependency(
+  dependencies: Dependencies,
+  resolved: { uri: vscode.Uri | null; tried?: string[] },
+) {
+  for (const file of resolved.tried || []) dependencies.files.add(file);
+  if (resolved.uri) dependencies.files.add(resolved.uri.fsPath);
+}
 
 let markdownApiPromise: Thenable<unknown> | undefined;
 
@@ -157,22 +171,37 @@ export async function buildModel(
 
   const baseDir = path.dirname(document.uri.fsPath);
   const workspaceFolders = vscode.workspace.workspaceFolders ?? [];
+  const dependencies: Dependencies = { files: new Set(), roots: new Set() };
 
   if (Array.isArray(data.nodes)) {
     data.nodes = await Promise.all(
       data.nodes.map((node) =>
-        enrichNode(node as EnrichedNode, baseDir, workspaceFolders, webview),
+        enrichNode(
+          node as EnrichedNode,
+          baseDir,
+          workspaceFolders,
+          dependencies,
+          document.uri,
+          webview,
+        ),
       ),
     );
   }
 
-  return { data, sourceData };
+  return {
+    data,
+    sourceData,
+    dependencies: [...dependencies.files],
+    watchRoots: [...dependencies.roots],
+  };
 }
 
 async function enrichNode(
   node: EnrichedNode,
   baseDir: string,
   workspaceFolders: readonly vscode.WorkspaceFolder[],
+  dependencies: Dependencies,
+  resolutionScope: vscode.Uri,
   webview?: vscode.Webview,
 ): Promise<EnrichedNode> {
   if (node.type === "group" && typeof node.background === "string") {
@@ -180,7 +209,9 @@ async function enrichNode(
       baseDir,
       node.background,
       workspaceFolders,
+      resolutionScope,
     );
+    recordDependency(dependencies, background);
     if (background.uri && isImageFile(node.background)) {
       try {
         const bytes = await vscode.workspace.fs.readFile(background.uri);
@@ -200,6 +231,8 @@ async function enrichNode(
           workspaceFolders,
           webview,
           new Set(),
+          dependencies,
+          resolutionScope,
         );
       } catch {
         /* An unreadable transclusion must not prevent the parent canvas from opening. */
@@ -209,7 +242,13 @@ async function enrichNode(
   }
   if (node.type !== "file" || typeof node.file !== "string") return node;
 
-  const resolved = await resolveFileUri(baseDir, node.file, workspaceFolders);
+  const resolved = await resolveFileUri(
+    baseDir,
+    node.file,
+    workspaceFolders,
+    resolutionScope,
+  );
+  recordDependency(dependencies, resolved);
   if (resolved.uri) {
     node._filePath = resolved.uri.fsPath;
     if (webview) {
@@ -282,6 +321,7 @@ async function enrichNode(
     if (lower.endsWith(".md")) {
       const slice = sliceSubpath(text, node.subpath);
       node._subpathFound = slice.found;
+      node._subpathOptions = listSubpaths(text);
       node._subpathStart = slice.start;
       node._subpathEnd = slice.end;
       node._fileEditText = text.slice(slice.start, slice.end);
@@ -292,6 +332,8 @@ async function enrichNode(
         workspaceFolders,
         webview,
         new Set([resolved.uri.fsPath]),
+        dependencies,
+        resolutionScope,
       );
     }
     if (lower.endsWith(".base"))
@@ -300,6 +342,8 @@ async function enrichNode(
         baseDir,
         workspaceFolders,
         node.subpath,
+        dependencies,
+        resolutionScope,
       );
   } catch {
     node._fileError = "Failed to read file";
@@ -314,11 +358,25 @@ async function renderVaultMarkdown(
   folders: readonly vscode.WorkspaceFolder[],
   webview: vscode.Webview | undefined,
   seen: Set<string>,
+  dependencies: Dependencies,
+  resolutionScope: vscode.Uri,
 ): Promise<string | null> {
   const replacements: string[] = [];
+  let replacementPrefix = "CANVASREPLACEMENT";
+  while (text.includes(replacementPrefix)) replacementPrefix += "X";
   let transformed = "";
   let end = 0;
+  const codeMask = markdownCodeMask(text);
   for (const match of text.matchAll(/(!?)\[\[([^\]]+)\]\]/g)) {
+    if (codeMask[match.index!]) continue;
+    let escapes = 0;
+    for (
+      let index = match.index! - 1;
+      index >= 0 && text[index] === "\\";
+      index--
+    )
+      escapes++;
+    if (escapes % 2) continue;
     transformed += text.slice(end, match.index);
     end = match.index! + match[0].length;
     const [destination, label] = match[2].split("|");
@@ -326,9 +384,23 @@ async function renderVaultMarkdown(
     const reference = hash < 0 ? destination : destination.slice(0, hash);
     const subpath = hash < 0 ? "" : destination.slice(hash);
     const target = reference || [...seen].at(-1) || "";
-    let resolved = await resolveFileUri(baseDir, target, folders);
+    let resolved = await resolveFileUri(
+      baseDir,
+      target,
+      folders,
+      resolutionScope,
+    );
+    recordDependency(dependencies, resolved);
     if (!resolved.uri && !path.extname(target))
-      resolved = await resolveFileUri(baseDir, target + ".md", folders);
+      resolved = await resolveFileUri(
+        baseDir,
+        target + ".md",
+        folders,
+        resolutionScope,
+      );
+    recordDependency(dependencies, resolved);
+    if (!resolved.uri)
+      for (const folder of folders) dependencies.roots.add(folder.uri.fsPath);
     let html: string;
     if (!resolved.uri)
       html = `<span class="canvas-missing-link" title="File not found">${escapeHtml(label || destination)}</span>`;
@@ -351,6 +423,8 @@ async function renderVaultMarkdown(
           folders,
           webview,
           new Set([...seen, resolved.uri.fsPath]),
+          dependencies,
+          resolutionScope,
         );
         html = `<section class="canvas-transclusion">${nested || `<pre>${escapeHtml(slice.text)}</pre>`}</section>`;
       } else if (
@@ -365,7 +439,7 @@ async function renderVaultMarkdown(
       } else
         html = `<a href="#" data-canvas-file="${escapeHtml(resolved.uri.fsPath)}" data-subpath="${escapeHtml(subpath)}">${escapeHtml(destination)}</a>`;
     }
-    const token = `CANVASREPLACEMENT${replacements.length}END`;
+    const token = `${replacementPrefix}${replacements.length}END`;
     replacements.push(html);
     transformed += token;
   }
@@ -376,7 +450,7 @@ async function renderVaultMarkdown(
     rendered ||
     `<div class="canvas-plain-markdown">${escapeHtml(transformed).replace(/\n/g, "<br>")}</div>`;
   replacements.forEach((value, index) => {
-    html = html.replace(`CANVASREPLACEMENT${index}END`, value);
+    html = html.replace(`${replacementPrefix}${index}END`, value);
   });
   return html;
 }
@@ -385,7 +459,9 @@ async function buildBase(
   text: string,
   baseDir: string,
   folders: readonly vscode.WorkspaceFolder[],
-  subpath?: string,
+  subpath: string | undefined,
+  dependencies: Dependencies,
+  resolutionScope: vscode.Uri,
 ): Promise<unknown> {
   try {
     const yaml = require("./vendor/yaml.cjs") as typeof import("yaml");
@@ -394,30 +470,33 @@ async function buildBase(
       throw new Error("Base must be a YAML object");
     if (base.views !== undefined && !Array.isArray(base.views))
       throw new Error("Base views must be a list");
-    const uris = await vscode.workspace.findFiles(
-      "**/*",
-      "**/{.git,node_modules,.obsidian}/**",
-    );
+    const originDir = path.dirname(resolutionScope.fsPath);
     let vaultRoot =
       folders
         .filter(
           (f) =>
-            baseDir === f.uri.fsPath ||
-            baseDir.startsWith(f.uri.fsPath + path.sep),
+            originDir === f.uri.fsPath ||
+            originDir.startsWith(f.uri.fsPath + path.sep),
         )
         .sort((a, b) => b.uri.fsPath.length - a.uri.fsPath.length)[0]?.uri
         .fsPath || baseDir;
+    const containingRoot = vaultRoot;
     try {
       const configured = vscode.workspace
-        .getConfiguration("obsidianCanvas")
+        .getConfiguration("obsidianCanvas", resolutionScope)
         .get<string>("vaultRoot", "");
       if (configured)
         vaultRoot = path.isAbsolute(configured)
           ? configured
-          : path.resolve(folders[0]?.uri.fsPath || baseDir, configured);
+          : path.resolve(containingRoot, configured);
     } catch {
       /* Test hosts may omit configuration. */
     }
+    const uris = await vscode.workspace.findFiles(
+      new vscode.RelativePattern(vscode.Uri.file(vaultRoot), "**/*"),
+      "**/{.git,node_modules,.obsidian}/**",
+    );
+    dependencies.roots.add(vaultRoot);
     const rows: BaseFile[] = [];
     const absolutePaths = new Map<string, string>();
     for (const uri of uris) {

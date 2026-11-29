@@ -82,6 +82,14 @@
       {
         "command": "obsidianCanvas.openSettings",
         "title": "Obsidian Canvas: Open Settings"
+      },
+      {
+        "command": "obsidianCanvas.exportPNG",
+        "title": "Obsidian Canvas: Export PNG"
+      },
+      {
+        "command": "obsidianCanvas.jumpToGroup",
+        "title": "Obsidian Canvas: Jump to Group"
       }
     ],
     "configuration": {
@@ -90,29 +98,34 @@
         "obsidianCanvas.snapping": {
           "type": "boolean",
           "default": true,
-          "description": "Snap dragged canvas items to other items' edges and centers."
+          "description": "Snap dragged canvas items to other items' edges and centers.",
+          "scope": "resource"
         },
         "obsidianCanvas.readOnly": {
           "type": "boolean",
           "default": false,
-          "description": "Prevent edits in the canvas editor."
+          "description": "Prevent edits in the canvas editor.",
+          "scope": "resource"
         },
         "obsidianCanvas.showLabels": {
           "type": "boolean",
           "default": true,
-          "description": "Show file and group labels."
+          "description": "Show file and group labels.",
+          "scope": "resource"
         },
         "obsidianCanvas.grid": {
           "type": "boolean",
           "default": false,
-          "description": "Display and snap to the canvas grid."
+          "description": "Display and snap to the canvas grid.",
+          "scope": "resource"
         },
         "obsidianCanvas.gridSize": {
           "type": "number",
           "default": 20,
           "description": "Canvas grid spacing in canvas pixels.",
           "minimum": 2,
-          "maximum": 200
+          "maximum": 200,
+          "scope": "resource"
         },
         "obsidianCanvas.wheelBehavior": {
           "type": "string",
@@ -121,12 +134,14 @@
           "enum": [
             "pan",
             "zoom"
-          ]
+          ],
+          "scope": "resource"
         },
         "obsidianCanvas.newFileLocation": {
           "type": "string",
           "default": "",
-          "description": "Folder for new notes, relative to the vault root."
+          "description": "Folder for new notes, relative to the vault root.",
+          "scope": "resource"
         },
         "obsidianCanvas.modifierKey": {
           "type": "string",
@@ -137,12 +152,14 @@
             "ctrl",
             "meta",
             "alt"
-          ]
+          ],
+          "scope": "resource"
         },
         "obsidianCanvas.vaultRoot": {
           "type": "string",
           "default": "",
-          "description": "Vault root, absolute or relative to the containing workspace. Empty uses the workspace root."
+          "description": "Vault root, absolute or relative to the containing workspace. Empty uses the workspace root.",
+          "scope": "resource"
         },
         "obsidianCanvas.dragModifier": {
           "type": "string",
@@ -152,19 +169,22 @@
             "ctrl",
             "meta"
           ],
-          "description": "Modifier held while dragging to duplicate selected cards."
+          "description": "Modifier held while dragging to duplicate selected cards.",
+          "scope": "resource"
         },
         "obsidianCanvas.newCanvasLocation": {
           "type": "string",
           "default": "",
-          "description": "Default folder for new canvas files, relative to the workspace root."
+          "description": "Default folder for new canvas files, relative to the workspace root.",
+          "scope": "resource"
         },
         "obsidianCanvas.contentZoomThreshold": {
           "type": "number",
           "default": 0,
           "minimum": 0,
           "maximum": 2,
-          "description": "Hide card contents below this zoom level and show only the title. Zero always shows content."
+          "description": "Hide card contents below this zoom level and show only the title. Zero always shows content.",
+          "scope": "resource"
         }
       }
     },
