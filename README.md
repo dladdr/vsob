@@ -26,10 +26,12 @@
 - **Connect the details** — draw labeled connections, choose arrow directions, and color relationships.
 - **Keep things together** — organize cards into named groups and move groups with their contents.
 - **Write rich notes** — display Markdown with checklists, tables, callouts, links, inline formatting, and highlighted code.
-- **Bring your files along** — preview Markdown files, images, and other canvases alongside your notes.
-- **Arrange with precision** — snap to edges and centers on both axes, with guides marking every matching item.
+- **Bring your files along** — import files or folders; preview and edit notes, page through PDFs, play audio/video, and embed web pages or other canvases.
+- **Explore your vault** — follow wikilinks, embed notes and media, narrow references to headings or blocks, and use Bases views with filters and formulas.
+- **Arrange with precision** — snap moves and resizes to objects or the grid; align, distribute, arrange rows/columns/grids, preserve aspect ratios, and fit cards to their contents.
 - **Work across the canvas** — pan, zoom, select several cards, and copy, cut, or paste selections between canvases.
-- **Keep your place** — start from a blank file and save your changes without resetting the view or zoom.
+- **Keep your place** — start from a blank file and save your changes without resetting the view or zoom. Conflicting external edits preserve a recoverable draft.
+- **Share your work** — export a whole-canvas or viewport PNG at a chosen resolution, with privacy and logo options. Read-only mode keeps navigation and export available.
 
 ## Get started
 
@@ -38,7 +40,7 @@
 3. Open a `.canvas` file. If it opens as JSON, right-click its tab, choose **Reopen Editor With...**, and select **Obsidian Canvas**.
 4. Double-click an empty area to create a card. Double-click a text card to edit it.
 
-You can start with an empty `ideas.canvas` file. Changes update the underlying JSON document; use **Save** (`Ctrl+S` / `Cmd+S`) to write them to disk. Your canvas position and zoom stay put.
+Run **Obsidian Canvas: Create Canvas** to create a canvas, or start with an empty `ideas.canvas` file. Changes update the underlying JSON document; use **Save** (`Ctrl+S` / `Cmd+S`) to write them to disk. Your canvas position and zoom stay put.
 
 **Upgrading from Obsidian Canvas Viewer?** The extension ID changed from `vsob.obsidian-canvas-viewer` to `vsob.obsidian-canvas`. Uninstall the earlier extension before installing the renamed package to avoid registering two canvas editors.
 
@@ -92,6 +94,18 @@ Shift-click several cards or draw a selection box around them, then drag the sel
 
 Scroll or use your trackpad to pan. Hold `Ctrl` or `Cmd` while scrolling to zoom. To try a completely fresh canvas, open the included [empty file](test-workspace/empty-test.canvas) and double-click to add your first card.
 
+## Workspace and content workflows
+
+Open the [feature tour canvas](test-workspace/parity-demo.canvas) to try a note section, PDF, local audio, Bases views, wikilinks/transclusions and a web card. Its supporting files are included.
+
+Use **Add files**, **Import folder**, or a file drop to bring notes and media into a canvas. **Add web page** creates a web card. Select a text card and choose **Convert to note** to create a Markdown file; **Replace file** changes an existing file reference. Select a group and use **Group background** to choose an image, its cover/ratio/repeat style, or remove it.
+
+Referenced notes have an **Edit note** action. Saving a section preserves the surrounding file; conflicting note changes retain your draft. Wikilinks and note/image/media embeds resolve within the configured vault. PDF cards have page controls. Bases cards provide view selection, search and **Pin view**; unsupported expressions produce an explicit error.
+
+The canvas controls provide layouts, custom colors, group creation, auto-size, connection endpoint editing, fit/reset zoom, group navigation, settings, help and PNG export. **Settings** includes read-only mode, object/grid snapping, label visibility, wheel behavior, duplicate-drag modifiers, content zoom threshold and file locations. VS Code settings also expose the vault root used to resolve references.
+
+Media playback depends on the codecs supported by your VS Code runtime. Some websites refuse embedding; use the web card's header to open them externally. Folder import is limited to 2,000 files; individual dropped files and PNG exports are limited to 100 MB. Large PNG dimensions have an additional pixel limit, shown before export. Remote web-page pixels are not included in PNG exports.
+
 ## Controls
 
 | Action | Control |
@@ -101,22 +115,32 @@ Scroll or use your trackpad to pan. Hold `Ctrl` or `Cmd` while scrolling to zoom
 | Finish editing | Click outside, or `Ctrl+Enter` / `Cmd+Enter` |
 | Move a card | Drag the card |
 | Move a group with its cards | Drag the group border or label |
-| Create a group | Right-click an empty area and choose **Add group** |
-| Resize | Drag a resize handle |
+| Create a group | Right-click **Add group**, select cards then **Group**, or use **Draw group** |
+| Resize | Drag a handle; `Shift` preserves aspect ratio; multiple selected cards resize together |
 | Select several cards | Shift-click, or drag a selection box on the background |
+| Select all | `Ctrl+A` / `Cmd+A` |
+| Duplicate while dragging | `Alt` / `Option` (configurable) |
+| Constrain movement | Hold `Shift` while dragging |
+| Nudge selection | Arrow keys; `Shift` moves 10 pixels |
+| Temporarily bypass snapping | Hold `Space` after starting a drag or resize |
 | Connect cards | Drag from a connection port |
 | Change card colors | Use the selection toolbar |
-| Edit a connection label | Select the connection, then choose **Edit label** in its toolbar |
+| Edit a connection label | Double-click the connection or use **Edit label** |
+| Reconnect a connection | Drag a selected endpoint; dropping on empty space disconnects it |
 | Change arrow direction or color | Select the connection and use its toolbar |
-| Open a referenced Markdown file, nested canvas, or link | Ctrl-click it |
-| Delete selected cards | `Delete` or `Backspace` |
+| Open a reference | `Ctrl`/`Cmd`-click, or use the file/web card header |
+| Delete selected cards or connection | `Delete` or `Backspace` |
 | Copy / cut / paste | `Ctrl+C/X/V` or `Cmd+C/X/V` |
-| Pan | Scroll, use a trackpad, or middle-button drag |
-| Zoom | `Ctrl` or `Cmd` + scroll |
+| Pan | Scroll/trackpad, middle/right drag, or `Space`-drag; `Shift`-wheel pans horizontally |
+| Zoom | `Ctrl`/`Cmd`/`Space` + scroll, or zoom buttons |
+| Fit canvas / selection | `Shift+1` / `Shift+2` |
+| Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z`, or corresponding `Cmd` shortcuts |
 | Save | `Ctrl+S` / `Cmd+S` |
 | Toggle snapping | **Obsidian Canvas: Toggle Snapping** in the Command Palette |
 
 ## Development
+
+Use Node.js 22.13 or later to build. The [feature coverage ledger](docs/feature-coverage.md) maps the desktop audit to the implementation and its limits.
 
 ```bash
 npm ci
@@ -128,12 +152,12 @@ npm run package
 
 | Command | Checks |
 | --- | --- |
-| `npm test` | Parsing and snapping unit tests |
+| `npm test` | Parsing, synchronization, content queries, workspace actions and snapping unit/provider tests |
 | `npm run test:ui` | Real mouse input in Chromium, rendered guide geometry, saving messages, and a screenshot comparison |
 | `npm run test:extension` | Activation, configuration, opening, saving, undo, and redo in an isolated VS Code Extension Development Host |
 | `npm run test:all` | All three layers |
 
-Browser failures retain screenshots and Playwright traces. Extension-host tests download a separate VS Code instance by default; set `VSCODE_EXECUTABLE_PATH` to use an existing executable. On Linux, run them under a display server, such as `xvfb-run -a npm run test:extension`.
+The build bundles the PDF renderer, its worker/fonts, and the YAML parser for offline use. Browser failures retain screenshots and Playwright traces. To run the isolated packaged-runtime smoke check, extract a built VSIX and set `VSOB_PACKAGED_EXTENSION_PATH` to its `extension` directory when running `npm run test:extension`. Extension-host tests download a separate VS Code instance by default; set `VSCODE_EXECUTABLE_PATH` to use an existing executable. On Linux, run them under a display server, such as `xvfb-run -a npm run test:extension`.
 
 GitHub Actions runs the suite on pushes and pull requests. A `v*` tag matching the package version runs the full suite before publishing a GitHub release and its VSIX.
 
@@ -141,4 +165,4 @@ Package: `obsidian-canvas` · Extension ID: `vsob.obsidian-canvas`.
 
 ## License
 
-[MIT](LICENSE) — Copyright © 2026 Kaki Anak.
+[MIT](LICENSE) — Copyright © 2026 Kaki Anak. Bundled PDF.js and YAML components retain their own licenses in the packaged vendor directories.

@@ -13,7 +13,13 @@
   "bugs": {
     "url": "https://github.com/dladdr/vsob/issues"
   },
-  "keywords": ["obsidian", "canvas", "json-canvas", "diagram", "visual-notes"],
+  "keywords": [
+    "obsidian",
+    "canvas",
+    "json-canvas",
+    "diagram",
+    "visual-notes"
+  ],
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -56,6 +62,26 @@
       {
         "command": "obsidianCanvas.toggleSnapping",
         "title": "Obsidian Canvas: Toggle Snapping"
+      },
+      {
+        "command": "obsidianCanvas.createCanvas",
+        "title": "Obsidian Canvas: Create Canvas"
+      },
+      {
+        "command": "obsidianCanvas.toggleReadOnly",
+        "title": "Obsidian Canvas: Toggle Read-Only"
+      },
+      {
+        "command": "obsidianCanvas.toggleGrid",
+        "title": "Obsidian Canvas: Toggle Grid"
+      },
+      {
+        "command": "obsidianCanvas.toggleLabels",
+        "title": "Obsidian Canvas: Toggle Labels"
+      },
+      {
+        "command": "obsidianCanvas.openSettings",
+        "title": "Obsidian Canvas: Open Settings"
       }
     ],
     "configuration": {
@@ -65,12 +91,95 @@
           "type": "boolean",
           "default": true,
           "description": "Snap dragged canvas items to other items' edges and centers."
+        },
+        "obsidianCanvas.readOnly": {
+          "type": "boolean",
+          "default": false,
+          "description": "Prevent edits in the canvas editor."
+        },
+        "obsidianCanvas.showLabels": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show file and group labels."
+        },
+        "obsidianCanvas.grid": {
+          "type": "boolean",
+          "default": false,
+          "description": "Display and snap to the canvas grid."
+        },
+        "obsidianCanvas.gridSize": {
+          "type": "number",
+          "default": 20,
+          "description": "Canvas grid spacing in canvas pixels.",
+          "minimum": 2,
+          "maximum": 200
+        },
+        "obsidianCanvas.wheelBehavior": {
+          "type": "string",
+          "default": "pan",
+          "description": "Wheel action. Hold Ctrl or Command for zoom.",
+          "enum": [
+            "pan",
+            "zoom"
+          ]
+        },
+        "obsidianCanvas.newFileLocation": {
+          "type": "string",
+          "default": "",
+          "description": "Folder for new notes, relative to the vault root."
+        },
+        "obsidianCanvas.modifierKey": {
+          "type": "string",
+          "default": "platform",
+          "description": "Modifier for opening card references.",
+          "enum": [
+            "platform",
+            "ctrl",
+            "meta",
+            "alt"
+          ]
+        },
+        "obsidianCanvas.vaultRoot": {
+          "type": "string",
+          "default": "",
+          "description": "Vault root, absolute or relative to the containing workspace. Empty uses the workspace root."
+        },
+        "obsidianCanvas.dragModifier": {
+          "type": "string",
+          "default": "alt",
+          "enum": [
+            "alt",
+            "ctrl",
+            "meta"
+          ],
+          "description": "Modifier held while dragging to duplicate selected cards."
+        },
+        "obsidianCanvas.newCanvasLocation": {
+          "type": "string",
+          "default": "",
+          "description": "Default folder for new canvas files, relative to the workspace root."
+        },
+        "obsidianCanvas.contentZoomThreshold": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 2,
+          "description": "Hide card contents below this zoom level and show only the title. Zero always shows content."
         }
       }
+    },
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "obsidianCanvas.createCanvas",
+          "group": "navigation@30",
+          "when": "resourceScheme == file"
+        }
+      ]
     }
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node scripts/vendor-runtime.cjs",
     "watch": "tsc -w",
     "lint": "tsc --noEmit",
     "test": "npm run build && node --test tests/*.test.cjs",
@@ -84,6 +193,11 @@
     "@types/node": "^20.11.0",
     "@types/vscode": "^1.85.0",
     "@vscode/test-electron": "^3.1.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.3.0"
+  },
+  "dependencies": {
+    "pdfjs-dist": "^6.5.438",
+    "yaml": "^2.9.1"
   }
 }

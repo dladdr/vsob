@@ -1,4 +1,5 @@
 /* Keep comparisons about node/guide geometry, without OS font rasterization. */
-.node-content-wrap, .node-content-wrap *, #node-toolbar, .connection-port {
+.node-content-wrap, .node-content-wrap *, #node-toolbar, .connection-port,
+#canvas-controls, #workspace-toolbar {
   visibility: hidden !important;
 }

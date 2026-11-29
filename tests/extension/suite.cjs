@@ -101,5 +101,41 @@ exports.run = async function() {
   await document.save();
   disposeProvider();
   console.log('PASS: production provider messages edit, persist, undo and redo the real document with immediate render updates');
+
+  const { buildModel } = require('../../out/modelBuilder.js');
+  const notePath = path.join(process.env.VSOB_TEST_WORKSPACE, 'Rich note.md');
+  await fs.writeFile(notePath, '---\nstatus: Reading\nscore: 3\n---\n# Included\n**Rich note preview**\n\n# Excluded\nOther section');
+  const fileNode = { id: 'reference', type: 'file', file: notePath, subpath: '#Included', x: 0, y: 0, width: 300, height: 200 };
+  const richModel = await buildModel({ uri, getText: () => JSON.stringify({ nodes: [fileNode], edges: [] }) });
+  assert.equal(richModel.error, undefined);
+  assert.match(richModel.data.nodes[0]._fileHtml || '', /<h1[^>]*>Included<\/h1>/);
+  assert.match(richModel.data.nodes[0]._fileHtml, /<strong>Rich note preview<\/strong>/);
+  assert.doesNotMatch(richModel.data.nodes[0]._fileHtml, /Excluded/);
+  assert.equal(richModel.sourceData.nodes[0]._originalFileText, undefined);
+  console.log('PASS: real Markdown extension renders a referenced heading on first model construction');
+
+  const { editEmbeddedFile } = require('../../out/workspaceFeatures.js');
+  const noteDocument = await vscode.workspace.openTextDocument(vscode.Uri.file(notePath));
+  const originalNote = noteDocument.getText();
+  const savedNote = originalNote.replace('Rich note preview', 'Edited and persisted from canvas');
+  const savedReference = await editEmbeddedFile(document, {
+    path: notePath,
+    originalText: originalNote,
+    baseVersion: noteDocument.version,
+    text: savedNote,
+  }, new Set([notePath]));
+  assert.equal(savedReference.version, noteDocument.version);
+  assert.equal(noteDocument.isDirty, false);
+  assert.equal(await fs.readFile(notePath, 'utf8'), savedNote);
+  console.log('PASS: embedded Save note persists the referenced file to disk before acknowledging success');
+
+
+  const basePath = path.join(process.env.VSOB_TEST_WORKSPACE, 'Reading.base');
+  await fs.writeFile(basePath, 'filters:\n  and:\n    - file.ext == "md"\n    - status == "Reading"\nformulas:\n  doubled: score * 2\nviews:\n  - type: table\n    name: Reading\n    order:\n      - file.name\n      - formula.doubled\n');
+  const baseModel = await buildModel({ uri, getText: () => JSON.stringify({ nodes: [{ ...fileNode, file: basePath, subpath: '#Reading' }], edges: [] }) });
+  const view = baseModel.data.nodes[0]._baseData.views[0];
+  assert.equal(view.error, undefined);
+  assert.ok(view.rows.some(row => row.path === notePath && row.values['formula.doubled'] === 6));
+  console.log('PASS: actual workspace files and frontmatter produce filtered Bases rows and formula values');
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
 };

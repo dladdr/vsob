@@ -763,3 +763,20 @@ body.is-panning:active { cursor: grabbing; }
 
 .node.node-selected .node-content-wrap { overflow: auto; justify-content: safe center; }
 .node.node-selected .node-preview { overflow: auto; min-height: 0; }
+
+#canvas-controls { position:fixed;left:12px;bottom:60px;right:12px;z-index:500;display:flex;flex-wrap:wrap;gap:5px;padding:8px;background:var(--vscode-editorWidget-background,#252526);border:1px solid #555;border-radius:9px;box-shadow:0 3px 15px #0007; }
+#canvas-controls button,#canvas-controls select,#canvas-edge-controls button {background:var(--vscode-button-secondaryBackground,#333);color:var(--vscode-button-secondaryForeground,#eee);border:1px solid #666;border-radius:4px;padding:5px 7px;cursor:pointer;font:12px sans-serif;}
+#canvas-controls button:disabled,#canvas-controls select:disabled {opacity:.45;cursor:default;}
+#canvas-controls input[type=color] {width:30px;height:27px;padding:1px;background:#333;border:1px solid #777;border-radius:4px;}
+#canvas-controls .active {outline:2px solid #a882ff;}
+#canvas-edge-controls {position:fixed;right:12px;top:12px;display:flex;gap:6px;z-index:500;}
+.canvas-edge-endpoint {position:absolute;z-index:150;width:14px;height:14px;transform:translate(-50%,-50%);padding:0;border:2px solid #a882ff;background:#252525;border-radius:50%;cursor:crosshair;}
+.canvas-group-draft {position:absolute;z-index:140;border:2px dashed #a882ff;background:#a882ff15;pointer-events:none;}
+#canvas-settings,#canvas-help,#canvas-export {max-width:560px;max-height:80vh;overflow:auto;background:var(--vscode-editorWidget-background,#252526);color:var(--vscode-editor-foreground,#eee);border:1px solid #777;border-radius:10px;padding:22px;font:14px/1.5 sans-serif;}
+#canvas-settings label,#canvas-export label {display:flex;align-items:center;gap:10px;margin:10px 0;}
+#canvas-settings label input:not([type=checkbox]),#canvas-settings label select {margin-left:auto;}
+dialog::backdrop {background:#0008;}
+.canvas-read-only .resize-handle,.canvas-read-only .connection-port,.canvas-read-only #node-toolbar,.canvas-read-only #multi-toolbar,.canvas-read-only #edge-toolbar {display:none!important;}
+.canvas-hide-labels .group-label,.canvas-hide-labels .edge-label,.canvas-hide-labels .node-label {visibility:hidden;}
+.canvas-low-zoom .node-content-wrap > * {visibility:hidden;}
+.canvas-low-zoom .node-content-wrap::after {content:'…';position:absolute;left:50%;top:50%;color:#aaa;}

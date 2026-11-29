@@ -253,7 +253,7 @@ test('Ctrl and Cmd clicks open real inline links and URL cards', async ({ page }
   await node(page, 'a').locator('a').click({ modifiers: ['Meta'] });
   // macOS reserves native Ctrl-click for the context menu; exercise the Windows/Linux click branch directly too.
   await node(page, 'a').locator('a').dispatchEvent('click', { ctrlKey: true, bubbles: true });
-  await node(page, 'b').click({ modifiers: ['Meta'] });
+  await node(page, 'b').getByRole('button', { name: 'obsidian.md' }).click({ modifiers: ['Meta'] });
   await expect.poll(() => page.evaluate(() => window.bridgeMessages.filter(m => m.type === 'openExternal').map(m => m.href))).toEqual(['https://example.com', 'https://example.com', 'https://obsidian.md']);
 });
 

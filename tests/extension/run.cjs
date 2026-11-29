@@ -11,9 +11,9 @@ const { runTests } = require('@vscode/test-electron');
     await runTests({
       vscodeExecutablePath: process.env.VSCODE_EXECUTABLE_PATH || undefined,
       version: process.env.VSCODE_TEST_VERSION || 'stable',
-      extensionDevelopmentPath: path.resolve(__dirname, '../..'),
-      extensionTestsPath: path.join(__dirname, 'suite.cjs'),
-      extensionTestsEnv: { VSOB_TEST_WORKSPACE: workspace },
+      extensionDevelopmentPath: process.env.VSOB_PACKAGED_EXTENSION_PATH || path.resolve(__dirname, '../..'),
+      extensionTestsPath: path.join(__dirname, process.env.VSOB_PACKAGED_EXTENSION_PATH ? 'package-smoke.cjs' : 'suite.cjs'),
+      extensionTestsEnv: { VSOB_TEST_WORKSPACE: workspace, VSOB_PACKAGED_EXTENSION_PATH: process.env.VSOB_PACKAGED_EXTENSION_PATH || '' },
       launchArgs: [
         workspace, '--disable-extensions', '--disable-workspace-trust',
         '--skip-welcome', '--skip-release-notes', '--no-sandbox',

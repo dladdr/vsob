@@ -14,11 +14,11 @@ The branch fixes the twelve observed probes: extension metadata survives edits; 
 
 Additional safeguards cover document-version checks, delayed model delivery, failed workspace edits, immediate undo/redo, save-time draft flushing, integer drag coordinates, vault-root resolution, ambiguous filenames, AVIF detection, referenced-file refresh (including missing-file creation), and imported cross-type draw order. Recovery drafts remain available after viewport changes and webview recreation.
 
-Validation passed: **28 unit/provider tests, 29 browser tests, and six real VS Code host checks**. The VSIX package includes the shared sync module and matches the final renderer/provider source.
+Validation passed: **53 unit/provider tests, 64 browser tests, and nine real VS Code host checks**. An additional isolated VSIX smoke check activates the packaged extension and runs Bases/YAML without checkout dependencies. The package includes the local PDF runtime and shared UI modules.
 
 Regression coverage uses [model tests](../tests/canvas.test.cjs), [provider tests](../tests/provider-review.test.cjs), [merge tests](../tests/sync-review.test.cjs), [browser interaction tests](../tests/ui/canvas.spec.cjs), [browser recovery tests](../tests/ui/sync-review.spec.cjs), and [real VS Code host checks](../tests/extension/suite.cjs). The browser bridge is simulated; host checks exercise the production provider against real VS Code documents and workspace edits. A full native Obsidian runtime comparison remains unperformed.
 
-The broad missing-feature inventory remains a backlog: this pass does not implement PDF/audio/video playback, Bases, embedded-note editing, layout tools, PNG export, or every native creation and navigation workflow.
+The follow-up implementation now covers the documented desktop feature surface, including media/PDF cards, Bases queries, embedded-note editing, imports, layout tools, navigation, settings and export. See the [current coverage ledger](feature-coverage.md) for each row and the remaining runtime differences. The matrix below remains the historical baseline.
 
 ## Results at a glance
 
@@ -250,9 +250,9 @@ In another terminal, from the repository root:
 node scripts/audit-canvas-parity.cjs
 ```
 
-The script records 12 current behaviors in [obsidian-canvas-probes.json](obsidian-canvas-probes.json). It intentionally records bugs rather than asserting that they are fixed, and uses temporary browser contexts rather than editing a user document. Stop the local harness when finished.
+The script records 12 current behaviors in `test-results/obsidian-canvas-probes.json` by default. The [archived observations](obsidian-canvas-probes.json) preserve the original baseline. It intentionally records bugs rather than asserting that they are fixed, and uses temporary browser contexts rather than editing a user document. Stop the local harness when finished.
 
-The full machine-readable inventory is [obsidian-canvas-parity.json](obsidian-canvas-parity.json). Existing regression tests remain separate; this research does not change their passing baseline.
+The full machine-readable inventory is [obsidian-canvas-parity.json](obsidian-canvas-parity.json). Regression tests now cover the remediation and feature implementation separately from the archived research observations.
 
 ## Primary evidence
 
