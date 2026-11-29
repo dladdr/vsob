@@ -35,8 +35,8 @@
           "canvas"
         ],
         "icon": {
-          "light": "media/icon.png",
-          "dark": "media/icon.png"
+          "light": "media/canvas-icon.png",
+          "dark": "media/canvas-icon.png"
         }
       }
     ],
