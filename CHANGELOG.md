@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Register save completion before the save RPC, including when the native shortcut returns early before its will-save event, and wait for the successful disk-write notification.
+
 - Treat saving an already-clean document as success and avoid reformat-only writes or redundant undo steps on repeated saves.
 
 - Coalesce overlapping native and webview saves, acknowledge after disk persistence, and avoid false save-conflict warnings.

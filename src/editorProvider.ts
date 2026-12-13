@@ -35,7 +35,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     let expectedContent: string | undefined;
     let saveQueue = Promise.resolve();
     let internalDocumentSave = false;
-    let nativeSave: { done: Promise<void>; resolve: () => void; requests: number[]; timer: ReturnType<typeof setTimeout> } | undefined;
+    let nativeSave: { done: Promise<boolean>; resolve: (success: boolean) => void; requests: number[]; timer: ReturnType<typeof setTimeout> } | undefined;
     let renderSequence = 0;
     let flushSequence = 0;
     const flushWaiters = new Map<number, () => void>();
@@ -73,8 +73,19 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
       if (!state) return;
       nativeSave = undefined;
       clearTimeout(state.timer);
-      state.resolve();
+      state.resolve(success);
       await Promise.all(state.requests.map(requestId => updateWebview(success ? 'saved' : 'saveRejected', requestId, reason)));
+    };
+
+    const beginNativeSave = () => {
+      if (!nativeSave) {
+        let resolve = (_success: boolean): void => {};
+        const done = new Promise<boolean>(complete => { resolve = complete; });
+        const timer = setTimeout(() => { void finishNativeSave(false, 'Document save did not complete'); }, 30000);
+        timer.unref?.();
+        nativeSave = { done, resolve, timer, requests: [] };
+      }
+      return nativeSave;
     };
 
     const saveCanvas = async (message: any): Promise<void> => {
@@ -117,8 +128,19 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
           // Save may return false for an already-clean document, including
           // when a concurrent native save has just completed.
           if (document.isDirty) {
-            const saved = await document.save();
-            if (!saved && document.isDirty) throw new Error('Document save failed');
+            // Register before the RPC: a concurrent native shortcut can make
+            // save() return false before even onWillSave reaches this process.
+            const pending = beginNativeSave();
+            try {
+              const saved = await document.save();
+              if (!saved && document.isDirty && !(await pending.done)) {
+                throw new Error('Document save failed');
+              }
+              if (nativeSave === pending) await finishNativeSave(true);
+            } catch (error) {
+              if (nativeSave === pending) await finishNativeSave(false, 'Document save failed');
+              throw error;
+            }
           }
         } finally { internalDocumentSave = false; }
       }
@@ -205,14 +227,11 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     });
 
     const saveSub = vscode.workspace.onWillSaveTextDocument?.((event) => {
-      if (event.document.uri.toString() !== document.uri.toString() || internalDocumentSave) return;
-      if (!nativeSave && typeof vscode.workspace.onDidSaveTextDocument === 'function') {
-        let resolve = (): void => {};
-        const done = new Promise<void>(complete => { resolve = complete; });
-        const timer = setTimeout(() => { void finishNativeSave(false, 'Document save did not complete'); }, 30000);
-        timer.unref?.();
-        nativeSave = { done, resolve, timer, requests: [] };
-      }
+      if (event.document.uri.toString() !== document.uri.toString()) return;
+      beginNativeSave();
+      // Even an internally requested save needs completion tracking. Only the
+      // extra webview flush is skipped to avoid recursively waiting on saveQueue.
+      if (internalDocumentSave) return;
       const requestId = ++flushSequence;
       const flushed = new Promise<void>((resolve) => {
         const timeout = setTimeout(() => { flushWaiters.delete(requestId); resolve(); }, 1000);

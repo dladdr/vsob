@@ -9,8 +9,9 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 
 async function harness(initial, options = {}) {
   let text = JSON.stringify(initial);
-  let receive, change, dispose, willSave, flushDraft;
+  let receive, change, dispose, willSave, didSave, flushDraft;
   const messages = [];
+  const saveTimeouts = [];
   const commands = [];
   const watcherCallbacks = [];
   const uri = { fsPath: '/workspace/test.canvas', toString: () => 'file:///workspace/test.canvas' };
@@ -35,6 +36,7 @@ async function harness(initial, options = {}) {
       onDidChangeTextDocument: callback => { change = callback; return { dispose() {} }; },
       onDidChangeConfiguration: () => ({ dispose() {} }),
       onWillSaveTextDocument: callback => { willSave = callback; return { dispose() {} }; },
+      onDidSaveTextDocument: callback => { didSave = callback; return { dispose() {} }; },
       applyEdit: async edit => {
         if (options.applyFailure === 'throw') throw new Error('review failure');
         if (options.applyFailure === 'false') return false;
@@ -52,7 +54,10 @@ async function harness(initial, options = {}) {
     const module = { exports: {} };
     modules.set(filename, module);
     vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
-      module, exports: module.exports, Buffer, console, setTimeout, clearTimeout,
+      module, exports: module.exports, Buffer, console, setTimeout: (fn, delay) => {
+        if (delay === 30000) saveTimeouts.push(fn);
+        return setTimeout(fn, delay);
+      }, clearTimeout,
       require(name) {
         if (name === 'vscode') return vscode;
         if (name === './webviewHtml') return { getWebviewHtml: () => '<html></html>' };
@@ -100,8 +105,9 @@ async function harness(initial, options = {}) {
     const waits = [];
     willSave({ document, waitUntil: promise => waits.push(promise) });
     await Promise.all(waits);
+    didSave(document);
   }
-  return { commands, provider, fileChanged: name => watcherCallbacks.forEach(fn => fn({fsPath:name,toString:()=>`file://${name}`})), document, messages, external, ready, send, receive, until, participantSave, dispose: () => dispose(), data: () => JSON.parse(text) };
+  return { saveTimeouts, startNativeSave: () => { const waits=[]; willSave({document,waitUntil:p=>waits.push(p)}); return Promise.all(waits); }, finishNativeSave: () => { document.isDirty=false; didSave(document); }, commands, provider, fileChanged: name => watcherCallbacks.forEach(fn => fn({fsPath:name,toString:()=>`file://${name}`})), document, messages, external, ready, send, receive, until, participantSave, dispose: () => dispose(), data: () => JSON.parse(text) };
 }
 
 test('provider merges a stale-base independent edit and delivers immediate undo and redo', async () => {
@@ -226,6 +232,8 @@ test('an explicit save failure is rejected without acknowledging a successful sa
   const h=await harness({nodes:[card('a')],edges:[]},{saveDocument:async()=>false});
   await h.ready();
   await h.receive({type:'saveDocument',requestId:60,baseVersion:1,data:{nodes:[card('a','edited')],edges:[]}});
+  await h.until(()=>h.saveTimeouts.length > 0);
+  h.saveTimeouts[0](); // A genuine failure has no native completion, even after the deadline.
   await h.until(()=>h.messages.some(m=>m.requestId===60));
   assert.equal(h.messages.find(m=>m.requestId===60).type,'saveRejected');
 });
@@ -251,4 +259,42 @@ test('a native save completing concurrently is successful when the buffer is now
   await h.receive({type:'saveDocument',requestId:71,baseVersion:1,data:{nodes:[card('a','changed')],edges:[]}});
   await h.until(()=>h.messages.some(m=>m.requestId===71));
   assert.equal(h.messages.find(m=>m.requestId===71).type,'saved');
+});
+
+
+test('save RPC false followed by delayed native completion acknowledges success only after did-save', async () => {
+  let h,called=false;
+  h=await harness({nodes:[card('a')],edges:[]},{saveDocument:async()=>{
+    called=true;
+    await h.startNativeSave();
+    return false; // The native shortcut is still completing its write.
+  }});
+  await h.ready();
+  await h.receive({type:'saveDocument',requestId:80,baseVersion:1,data:{nodes:[card('a','renamed')],edges:[]}});
+  await h.until(()=>called);
+  await tick();
+  assert.equal(h.document.isDirty,true);
+  assert.equal(h.messages.some(m=>m.requestId===80),false,'do not reject the active save before its completion event');
+  h.finishNativeSave();
+  await h.until(()=>h.messages.some(m=>m.requestId===80));
+  assert.equal(h.messages.find(m=>m.requestId===80).type,'saved');
+});
+
+
+test('native will-save can arrive after the save RPC has already returned false', async () => {
+  let h, called = false;
+  h = await harness({nodes:[card('a')],edges:[]}, {saveDocument: async () => {
+    called = true;
+    return false;
+  }});
+  await h.ready();
+  await h.receive({type:'saveDocument',requestId:81,baseVersion:1,data:{nodes:[card('a','late native save')],edges:[]}});
+  await h.until(() => called);
+  await tick();
+  assert.equal(h.messages.some(m => m.requestId === 81), false);
+  await h.startNativeSave();
+  assert.equal(h.messages.some(m => m.requestId === 81), false);
+  h.finishNativeSave();
+  await h.until(() => h.messages.some(m => m.requestId === 81));
+  assert.equal(h.messages.find(m => m.requestId === 81).type, 'saved');
 });
