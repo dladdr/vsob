@@ -354,7 +354,7 @@
     if (message.type === 'saved') { if (saveDocumentPending || flushRequestId !== null || publicFlushWaiters.length) { flushSave(); completeFlush(); } else scheduleSave(); }
   });
 
-  document.addEventListener('click', function(e) { if (readOnly() && e.target.closest('#node-toolbar,#multi-toolbar,#edge-toolbar,#color-picker,#multi-color-picker,#edge-color-picker,#connect-context-menu')) { e.preventDefault();e.stopImmediatePropagation(); } },true);
+  document.addEventListener('click', function(e) { if (e.target.closest('[data-action="tools"]')) return; if (readOnly() && e.target.closest('#node-toolbar,#multi-toolbar,#edge-toolbar,#color-picker,#multi-color-picker,#edge-color-picker,#connect-context-menu')) { e.preventDefault();e.stopImmediatePropagation(); } },true);
   installPublicApi();
   vscodeApi.postMessage({ type: 'ready' });
 
@@ -521,7 +521,8 @@
     menu.id = 'connect-context-menu';
     menu.innerHTML =
       '<div class="context-menu-item" data-action="add-card">Add card</div>' +
-      '<div class="context-menu-item" data-action="add-group">Add group</div>';
+      '<div class="context-menu-item" data-action="add-group">Add group</div>' +
+      '<div class="context-menu-item" data-action="tools">Canvas tools…</div>';
     menu.style.left = event.clientX + 'px';
     menu.style.top = event.clientY + 'px';
     document.body.appendChild(menu);
@@ -536,6 +537,7 @@
       cleanup();
       if (item.dataset.action === 'add-card') createNode(pos.x - 130, pos.y - 30);
       else if (item.dataset.action === 'add-group') createGroup(pos.x - 200, pos.y - 150);
+      else if (item.dataset.action === 'tools' && window.CanvasApp.showTools) window.CanvasApp.showTools();
     });
   });
 
@@ -2302,6 +2304,9 @@
   function renderGroupNode(el, node) {
     if (window.CanvasContent && window.CanvasContent.applyBackground) window.CanvasContent.applyBackground(el, node);
     el.classList.add('node-group');
+    ['top','right','bottom','left'].forEach(function(side) {
+      var zone=document.createElement('div'); zone.className='group-drag-zone group-drag-zone-'+side; el.appendChild(zone);
+    });
     if (node.label) {
       var label = document.createElement('div');
       label.className = 'group-label';
@@ -2584,7 +2589,7 @@
       el.style.borderColor = raw;
       el.style.boxShadow = 'inset 0 0 0 1px ' + raw + ', 0px 0.5px 1px 0.5px rgba(0,0,0,0.1)';
       var rgb = parseColor(raw);
-      if (rgb) el.style.backgroundColor = 'color-mix(in srgb, var(--node-bg) 93%, ' + raw + ' 7%)';
+      if (rgb) el.style.backgroundColor = node.type === 'group' ? 'color-mix(in srgb, ' + raw + ' 7%, transparent)' : 'color-mix(in srgb, var(--node-bg) 93%, ' + raw + ' 7%)';
       el.style.setProperty('--node-accent', raw);
       el.style.setProperty('--node-accent-text', getContrastText(raw));
     }

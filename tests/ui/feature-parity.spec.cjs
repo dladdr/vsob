@@ -44,6 +44,7 @@ async function render(page, data) {
     model,
   );
   await expect(page.locator("#nodes>.node")).toHaveCount(data.nodes.length);
+  await page.evaluate(() => window.CanvasApp.showTools());
   await expect(page.locator("#canvas-controls")).toBeVisible();
 }
 async function data(page) {
@@ -366,6 +367,7 @@ test("connection endpoint drag reconnects, follow navigates, and dropping on can
   expect(await page.evaluate(() => window.CanvasApp.getViewport())).not.toEqual(
     before,
   );
+  await page.getByRole("button", { name: "Close canvas tools" }).click();
   await page.evaluate(() => {
     window.CanvasApp.fit();
     window.CanvasApp.selectEdge("e");

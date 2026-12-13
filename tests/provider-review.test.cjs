@@ -198,7 +198,8 @@ test('provider routes command palette actions to the focused canvas and forgets 
   assert.equal(h.provider.activeResource(), h.document.uri);
   await h.provider.dispatchCommand('export');
   await h.provider.dispatchCommand('jumpToGroup');
-  assert.deepEqual(h.messages.filter(m => m.type === 'canvasCommand').map(m => m.command), ['export', 'jumpToGroup']);
+  await h.provider.dispatchCommand('tools');
+  assert.deepEqual(h.messages.filter(m => m.type === 'canvasCommand').map(m => m.command), ['export', 'jumpToGroup', 'tools']);
   h.dispose();
   assert.equal(h.provider.activeResource(), undefined);
 });

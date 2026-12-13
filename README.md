@@ -98,7 +98,7 @@ Scroll or use your trackpad to pan. Hold `Ctrl` or `Cmd` while scrolling to zoom
 
 Open the [feature tour canvas](test-workspace/parity-demo.canvas) to try a note section, PDF, local audio, Bases views, wikilinks/transclusions and a web card. Its supporting files are included.
 
-Use **Add files**, **Import folder**, or a file drop to bring notes and media into a canvas. **Add web page** creates a web card. Select a text card and choose **Convert to note** to create a Markdown file; **Replace file** changes an existing file reference. Select a group and use **Group background** to choose an image, its cover/ratio/repeat style, or remove it.
+Right-click the canvas and choose **Canvas tools…**, or run **Obsidian Canvas: Open Canvas Tools**, to access the extra tools without permanent bottom bars. Use **Add files**, **Import folder**, or a file drop to bring notes and media into a canvas. **Add web page** creates a web card. Select a text card and choose **Convert to note** to create a Markdown file; **Replace file** changes an existing file reference. Select a group and use **Group background** to choose an image, its cover/ratio/repeat style, or remove it.
 
 Referenced notes have an **Edit note** action. Saving a section preserves the surrounding file; conflicting note changes retain your draft. Wikilinks and note/image/media embeds resolve within the configured vault. PDF cards have page controls. Use **Narrow to heading** or **Narrow to block** to choose a section, and **Show entire note** to reset it. Bases cards provide view selection, search, **Pin view** and **Show default view**; unsupported expressions produce an explicit error.
 

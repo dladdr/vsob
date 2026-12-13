@@ -212,7 +212,7 @@
       button.addEventListener("click", handler);
       toolbar.appendChild(button);
     }
-    document.body.appendChild(toolbar);
+    (document.getElementById("canvas-tools-dialog") || document.body).appendChild(toolbar);
     const updateDisabled = () => {
       for (const button of toolbar.querySelectorAll("button"))
         button.disabled =

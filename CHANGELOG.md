@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Render colored groups translucently and pass interior clicks to their cards, including older canvases that list groups after their contents.
+- Replace the permanent bottom toolbars with an on-demand Canvas Tools panel, available from the background context menu and Command Palette.
+- Wait for pending PDF page rendering before exporting it to PNG.
+
 - Hide the original group title while renaming and keep the toolbar clear of the label.
 - Support native copy/cut/paste in group and connection label editors without closing them when VS Code temporarily takes focus.
 - Defer drag/resize saves until release, preserve active gestures through save acknowledgements, and serialize undo/redo with canvas updates and disk saves.

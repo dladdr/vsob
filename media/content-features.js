@@ -581,6 +581,7 @@
             canvasContext: canvas.getContext("2d"),
             viewport: viewport,
           }).promise;
+          canvas.dataset.renderedPage = String(pageNumber);
         } catch (error) {
           status.textContent = "PDF preview: " + error.message;
         } finally {
@@ -591,7 +592,7 @@
         button("Previous page", function () {
           if (pageNumber > 1 && !rendering) {
             pageNumber--;
-            show();
+            canvas.pdfRenderPromise = show();
           }
         }),
       );
@@ -599,11 +600,12 @@
         button("Next page", function () {
           if (pageNumber < pdf.numPages && !rendering) {
             pageNumber++;
-            show();
+            canvas.pdfRenderPromise = show();
           }
         }),
       );
-      await show();
+      canvas.pdfRenderPromise = show();
+      await canvas.pdfRenderPromise;
     } catch (error) {
       status.textContent = "PDF preview: " + error.message;
     }

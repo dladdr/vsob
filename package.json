@@ -90,6 +90,10 @@
       {
         "command": "obsidianCanvas.jumpToGroup",
         "title": "Obsidian Canvas: Jump to Group"
+      },
+      {
+        "command": "obsidianCanvas.openTools",
+        "title": "Obsidian Canvas: Open Canvas Tools"
       }
     ],
     "configuration": {

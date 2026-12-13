@@ -17,7 +17,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     return [...this.panels].find(([panel]) => panel.active)?.[1];
   }
 
-  public async dispatchCommand(command: 'export' | 'jumpToGroup'): Promise<void> {
+  public async dispatchCommand(command: 'export' | 'jumpToGroup' | 'tools'): Promise<void> {
     const panel = [...this.panels.keys()].find(panel => panel.active);
     if (!panel) { void vscode.window.showInformationMessage('Open and focus a canvas first.'); return; }
     await panel.webview.postMessage({ type: 'canvasCommand', command });

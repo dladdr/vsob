@@ -37,6 +37,7 @@ test.beforeEach(async ({ page }) => {
     });
   });
   await page.goto("/");
+  await page.evaluate(() => window.CanvasApp.showTools());
   await expect(
     page.getByRole("button", { name: "Add files", exact: true }),
   ).toBeVisible();

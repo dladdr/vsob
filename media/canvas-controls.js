@@ -69,7 +69,14 @@
     button("Export PNG", "export");
     button("Settings", "settings");
     button("Help", "help");
-    document.body.appendChild(bar);
+    var tools=document.createElement('dialog');
+    tools.id='canvas-tools-dialog'; tools.setAttribute('aria-label','Canvas tools');
+    var header=document.createElement('header'),title=document.createElement('strong'),close=document.createElement('button');
+    title.textContent='Canvas tools'; close.textContent='Close'; close.setAttribute('aria-label','Close canvas tools');
+    close.onclick=function(){tools.close();}; header.append(title,close); tools.append(header,bar); document.body.appendChild(tools);
+    function showTools(){if(!tools.open)tools.show();}
+    app.showTools=showTools;
+
     var edgePanel = document.createElement("div");
     edgePanel.id = "canvas-edge-controls";
     document.body.appendChild(edgePanel);
@@ -889,6 +896,7 @@
         var element = app.getNodeElement(node.id);
         if (element) {
           var preview = element.querySelector("canvas.canvas-pdf-page, canvas");
+          if (preview && preview.pdfRenderPromise) await preview.pdfRenderPromise;
           var image = element.querySelector("img");
           var video = element.querySelector("video");
           var media =
@@ -973,6 +981,7 @@
     app.showExport = showExport;
     app.jumpToGroup = jumpToGroup;
     window.CanvasControls = {
+      showTools: showTools,
       showExport: showExport,
       jumpToGroup: jumpToGroup,
       exportPNG: exportPNG,
@@ -980,6 +989,7 @@
     window.addEventListener("message", function (event) {
       var message = event.data;
       if (!message || message.type !== "canvasCommand") return;
+      if (message.command === "tools") showTools();
       if (message.command === "export" || message.command === "exportPNG")
         showExport();
       if (message.command === "jumpToGroup") jumpToGroup(message.groupId);

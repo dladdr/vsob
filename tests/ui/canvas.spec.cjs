@@ -317,7 +317,7 @@ test('selected long cards scroll without panning the viewport', async ({ page })
   expect(await page.locator('#stage').getAttribute('style')).toBe(before);
 });
 
-test('imported cross-type node draw order follows the JSON array', async ({ page }) => {
+test('imported cross-type draw order is preserved while group interiors pass clicks through', async ({ page }) => {
   const card = item('card', 0, 0, 200, 150);
   const group = { id: 'group', type: 'group', label: 'Overlay', x: 0, y: 0, width: 200, height: 150 };
   await render(page, { nodes: [card, group] });
@@ -325,7 +325,8 @@ test('imported cross-type node draw order follows the JSON array', async ({ page
     const box = document.querySelector('[data-node-id="card"]').getBoundingClientRect();
     return document.elementFromPoint(box.x + 80, box.y + 80).closest('.node').dataset.nodeId;
   });
-  expect(await hit()).toBe('group');
+  expect(await hit()).toBe('card');
+  expect(await node(page,'group').evaluate(el => Number(el.style.zIndex))).toBeGreaterThan(await node(page,'card').evaluate(el => Number(el.style.zIndex)));
   await render(page, { nodes: [group, card] }, { navigate: false });
   expect(await hit()).toBe('card');
 });

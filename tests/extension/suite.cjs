@@ -54,6 +54,7 @@ exports.run = async function() {
     await scoped().update(key, undefined, vscode.ConfigurationTarget.WorkspaceFolder);
   }
   const commands = await vscode.commands.getCommands();
+  assert.ok(commands.includes('obsidianCanvas.openTools'));
   assert.ok(commands.includes('obsidianCanvas.exportPNG'));
   assert.ok(commands.includes('obsidianCanvas.jumpToGroup'));
   console.log('PASS: focused canvas toggles respect folder overrides and expose export/group commands');

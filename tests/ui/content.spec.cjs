@@ -344,6 +344,8 @@ test("PDF renderer loads a real local document, honors the page subpath and chan
       }),
     )
     .toBeGreaterThan(100);
+  await expect(page.locator(".canvas-pdf-page")).toHaveAttribute("data-rendered-page", "1");
+  await page.getByRole("button", { name: "Next page", exact: true }).click();
   const exported = await page.evaluate(async () => {
     window.CanvasWorkspace.perform = async () => ({ saved: "test.png" });
     async function whitePixels(privacy) {
@@ -384,6 +386,7 @@ test("PDF renderer loads a real local document, honors the page subpath and chan
       privacy: await whitePixels(true),
     };
   });
+  await expect(page.locator(".canvas-pdf-page")).toHaveAttribute("data-rendered-page", "2");
   expect(exported.normal.white, "PDF page pixels are exported").toBeGreaterThan(5000);
   expect(
     exported.privacy.white,

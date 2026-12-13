@@ -85,3 +85,34 @@ test('rapid undo waits for its model before the next flush and cannot resurrect 
   expect(await page.evaluate(()=>window.CanvasApp.getData().nodes[0].x)).toBe(0);
   expect(await page.evaluate(()=>window.bridgeMessages.filter(m=>m.type==='updateCanvas').length)).toBe(1);
 });
+
+
+test('older canvases keep cards visible and reachable when colored groups follow their contents',async({page},testInfo)=>{
+  const children=[card('output',40,40,180,80),card('input',40,230,180,80)];
+  const groups=[{...card('preset',0,0,260,130),type:'group',label:'Output',color:'6'},
+    {...card('custom',0,200,260,130),type:'group',label:'Input',color:'#a882ff'}];
+  await open(page,[children[0],groups[0],children[1],groups[1]]);
+  for(const id of ['preset','custom']){
+    const alpha=await node(page,id).evaluate(el=>Number(getComputedStyle(el).backgroundColor.match(/[,/]\s*([\d.]+)\s*\)$/)?.[1]));
+    expect(alpha).toBeLessThan(0.15);
+  }
+  expect(await page.evaluate(()=>window.CanvasApp.getData().nodes.map(n=>n.id))).toEqual(['output','preset','input','custom']);
+  await expect(page.locator('#canvas-tools-dialog')).toBeHidden();
+  await expect(page.locator('#canvas-controls')).toBeHidden();
+  await expect(page.locator('#workspace-toolbar')).toBeHidden();
+  await page.screenshot({path:testInfo.outputPath('legacy-groups.png')});
+  await node(page,'output').dblclick();await expect(page.locator('.node-text-editor')).toHaveValue('output');
+  await page.locator('.node-text-editor').press('Escape');
+  await node(page,'custom').locator('.group-label').dblclick();await expect(page.locator('.group-label-editor')).toHaveValue('Input');
+});
+
+test('canvas tools are available on demand from the background menu and can be dismissed',async({page})=>{
+  await open(page,[card('a',0,0)]);
+  await expect(page.locator('#canvas-tools-dialog')).toBeHidden();
+  await page.mouse.click(950,550,{button:'right'});
+  await page.getByText('Canvas tools…',{exact:true}).click();
+  await expect(page.getByRole('dialog',{name:'Canvas tools',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Add files',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Close canvas tools'}).click();
+  await expect(page.locator('#canvas-tools-dialog')).toBeHidden();
+});
