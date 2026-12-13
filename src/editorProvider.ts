@@ -29,7 +29,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     _token: vscode.CancellationToken,
   ): Promise<void> {
     this.panels.set(webviewPanel, document.uri);
-    const sync = require('../media/canvas-sync.js') as { merge(base: CanvasData, local: CanvasData, remote: CanvasData): { data: CanvasData; conflicts: string[] } };
+    const sync = require('../media/canvas-sync.js') as { equal(a: unknown, b: unknown): boolean; merge(base: CanvasData, local: CanvasData, remote: CanvasData): { data: CanvasData; conflicts: string[] } };
     const snapshots = new Map<number, CanvasData>();
     let disposed = false;
     let expectedContent: string | undefined;
@@ -95,7 +95,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
       const content = JSON.stringify(merged.data, null, '\t');
       const validationError = canvasValidationError(merged.data);
       if (validationError) { await updateWebview('saveRejected', message.requestId, validationError); return; }
-      if (content !== document.getText()) {
+      if (!sync.equal(merged.data, remote)) {
         const edit = new vscode.WorkspaceEdit();
         edit.replace(document.uri, new vscode.Range(0, 0, document.lineCount, 0), content);
         expectedContent = content;
@@ -114,7 +114,12 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
         // will-save hook must not wait for the queue currently executing it.
         internalDocumentSave = true;
         try {
-          if (!(await document.save())) throw new Error('Document save failed');
+          // Save may return false for an already-clean document, including
+          // when a concurrent native save has just completed.
+          if (document.isDirty) {
+            const saved = await document.save();
+            if (!saved && document.isDirty) throw new Error('Document save failed');
+          }
         } finally { internalDocumentSave = false; }
       }
       await updateWebview('saved', message.requestId);

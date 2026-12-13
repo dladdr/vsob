@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Treat saving an already-clean document as success and avoid reformat-only writes or redundant undo steps on repeated saves.
+
 - Coalesce overlapping native and webview saves, acknowledge after disk persistence, and avoid false save-conflict warnings.
 - Clear recovery drafts already identical to the saved document and retain specific failure reasons across refreshes.
 

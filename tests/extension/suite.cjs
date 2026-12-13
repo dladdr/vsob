@@ -132,9 +132,12 @@ exports.run = async function() {
     await receive({ type: 'saveDocument', data: moved, baseVersion: document.version, requestId: requestId + 20 });
     await eventually(() => messages.some(m => m.type === 'saved' && m.requestId === requestId + 20));
     assert.equal(JSON.parse(await fs.readFile(filename, 'utf8')).nodes[0].x, x);
+    const cleanVersion = document.version;
+    assert.equal(document.isDirty, false);
     await receive({ type:'saveDocument', data:moved, baseVersion:document.version, requestId:requestId+40 });
     await eventually(() => messages.some(m => m.requestId === requestId + 40));
     assert.equal(messages.find(m => m.requestId === requestId + 40).type, 'saved', 'saving an already clean canvas succeeds');
+    assert.equal(document.version, cleanVersion, 'a second save does not add a document edit');
   }
   for (const [index, x] of [110, beforeMoves.nodes[0].x].entries()) {
     const requestId = 300 + index;

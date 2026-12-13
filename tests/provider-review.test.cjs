@@ -14,7 +14,7 @@ async function harness(initial, options = {}) {
   const commands = [];
   const watcherCallbacks = [];
   const uri = { fsPath: '/workspace/test.canvas', toString: () => 'file:///workspace/test.canvas' };
-  const document = { uri, save: options.saveDocument || (async () => true), version: 1, getText: () => text, get lineCount() { return text.split('\n').length; } };
+  const document = { uri, isDirty: true, save: options.saveDocument || (async () => true), version: 1, getText: () => text, get lineCount() { return text.split('\n').length; } };
   function external(data) {
     text = typeof data === 'string' ? data : JSON.stringify(data);
     document.version++;
@@ -39,6 +39,7 @@ async function harness(initial, options = {}) {
         if (options.applyFailure === 'throw') throw new Error('review failure');
         if (options.applyFailure === 'false') return false;
         text = edit.content;
+        document.isDirty = true;
         document.version++;
         change({ document });
         return true;
@@ -227,4 +228,27 @@ test('an explicit save failure is rejected without acknowledging a successful sa
   await h.receive({type:'saveDocument',requestId:60,baseVersion:1,data:{nodes:[card('a','edited')],edges:[]}});
   await h.until(()=>h.messages.some(m=>m.requestId===60));
   assert.equal(h.messages.find(m=>m.requestId===60).type,'saveRejected');
+});
+
+
+test('a second Save on a clean canvas skips the redundant write and native save', async () => {
+  let calls=0;
+  const original={nodes:[card('a')],edges:[]};
+  const h=await harness(original,{saveDocument:async()=>{calls++;return false;}});
+  h.document.isDirty=false;
+  await h.ready();
+  await h.receive({type:'saveDocument',requestId:70,baseVersion:1,data:original});
+  await h.until(()=>h.messages.some(m=>m.requestId===70));
+  assert.equal(h.messages.find(m=>m.requestId===70).type,'saved');
+  assert.equal(h.document.version,1,'save-only operation does not reformat or add an undo step');
+  assert.equal(calls,0);
+});
+
+test('a native save completing concurrently is successful when the buffer is now clean', async () => {
+  let h;
+  h=await harness({nodes:[card('a')],edges:[]},{saveDocument:async()=>{h.document.isDirty=false;return false;}});
+  await h.ready();
+  await h.receive({type:'saveDocument',requestId:71,baseVersion:1,data:{nodes:[card('a','changed')],edges:[]}});
+  await h.until(()=>h.messages.some(m=>m.requestId===71));
+  assert.equal(h.messages.find(m=>m.requestId===71).type,'saved');
 });
