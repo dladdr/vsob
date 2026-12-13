@@ -2,7 +2,7 @@
   "name": "vsob",
   "displayName": "Obsidian Canvas for VS Code",
   "description": "Edit Obsidian .canvas files in VS Code with text, images, links, groups, and smart alignment snapping.",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "publisher": "dladdr",
   "license": "MIT",
   "repository": {

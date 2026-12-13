@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.3
 
 - Register save completion before the save RPC, including when the native shortcut returns early before its will-save event, and wait for the successful disk-write notification.
 
