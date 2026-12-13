@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Hide the original group title while renaming and keep the toolbar clear of the label.
+- Support native copy/cut/paste in group and connection label editors without closing them when VS Code temporarily takes focus.
+- Defer drag/resize saves until release, preserve active gestures through save acknowledgements, and serialize undo/redo with canvas updates and disk saves.
+- Snap to equal gaps between neighbours and when extending rows/columns, with purple distance guides; combine object and grid snapping.
+
 ## 1.0.2
 
 - Rename the package to `vsob` and publisher to `dladdr`, giving the extension ID `dladdr.vsob`.

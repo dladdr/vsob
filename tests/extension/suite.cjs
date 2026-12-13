@@ -68,6 +68,7 @@ exports.run = async function() {
   assert.equal(await document.save(), true);
   assert.deepEqual(JSON.parse(await fs.readFile(filename, 'utf8')), data);
   await vscode.commands.executeCommand('undo');
+  await eventually(() => document.getText() === '');
   assert.equal(document.getText(), '');
   await vscode.commands.executeCommand('redo');
   assert.deepEqual(JSON.parse(document.getText()), data);
@@ -112,6 +113,31 @@ exports.run = async function() {
   await vscode.commands.executeCommand('redo');
   await eventually(() => messages.some(m => m.type === 'render' && m.version === document.version));
   assert.deepEqual(JSON.parse(document.getText()), local);
+  await document.save();
+  // Moving, explicitly saving and undoing must use the same document history.
+  // Each response is sent only after the authoritative post-history model exists.
+  const beforeMoves = structuredClone(local);
+  for (const [index, x] of [110, 230].entries()) {
+    const moved = structuredClone(beforeMoves); moved.nodes[0].x = x;
+    const requestId = 200 + index;
+    await receive({ type: 'updateCanvas', data: moved, baseVersion: document.version, requestId });
+    await eventually(() => messages.some(m => m.type === 'saved' && m.requestId === requestId));
+    await receive({ type: 'saveDocument', data: moved, baseVersion: document.version, requestId: requestId + 20 });
+    await eventually(() => messages.some(m => m.type === 'saved' && m.requestId === requestId + 20));
+    assert.equal(JSON.parse(await fs.readFile(filename, 'utf8')).nodes[0].x, x);
+  }
+  for (const [index, x] of [110, beforeMoves.nodes[0].x].entries()) {
+    const requestId = 300 + index;
+    await receive({ type: 'history', direction: 'undo', requestId });
+    const ack = messages.find(m => m.type === 'historyApplied' && m.requestId === requestId);
+    assert.ok(ack, 'undo acknowledges its post-history model');
+    assert.equal(ack.model.sourceData.nodes[0].x, x);
+    assert.equal(JSON.parse(document.getText()).nodes[0].x, x);
+    assert.equal(JSON.parse(await fs.readFile(filename, 'utf8')).nodes[0].x, 230, 'undo changes the buffer, not the already saved file');
+  }
+  await receive({ type:'history', direction:'redo', requestId:400 });
+  assert.equal(messages.find(m => m.type === 'historyApplied' && m.requestId === 400).model.sourceData.nodes[0].x, 110);
+  console.log('PASS: move/save/undo/redo restores each geometry through the production history protocol');
   await document.save();
   disposeProvider();
   console.log('PASS: production provider messages edit, persist, undo and redo the real document with immediate render updates');

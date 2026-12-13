@@ -28,7 +28,7 @@
 - **Write rich notes** — display Markdown with checklists, tables, callouts, links, inline formatting, and highlighted code.
 - **Bring your files along** — import files or folders; preview and edit notes, page through PDFs, play audio/video, and embed web pages or other canvases.
 - **Explore your vault** — follow wikilinks, embed notes and media, narrow references to headings or blocks, and use Bases views with filters and formulas.
-- **Arrange with precision** — snap moves and resizes to objects or the grid; align, distribute, arrange rows/columns/grids, preserve aspect ratios, and fit cards to their contents.
+- **Arrange with precision** — snap moves and resizes to objects or the grid; match equal gaps between cards; align, distribute, arrange rows/columns/grids, preserve aspect ratios, and fit cards to their contents.
 - **Work across the canvas** — pan, zoom, select several cards, and copy, cut, or paste selections between canvases.
 - **Keep your place** — start from a blank file and save your changes without resetting the view or zoom. Conflicting external edits preserve a recoverable draft.
 - **Share your work** — export a whole-canvas or viewport PNG at a chosen resolution, with privacy and logo options. Read-only mode keeps navigation and export available.

@@ -78,3 +78,36 @@ test('resize snapping adjusts only active edges and includes all matching target
   assert.ok(result.guides.find(g => g.axis === 'x').points.some(p => p.y === 700));
   assert.deepEqual(snapResize(nodes, new Set(['moving']), { x: 0, y: 0, width: 290, height: 290 }, 'se', 2).rect, { x: 0, y: 0, width: 290, height: 290 });
 });
+
+
+test('equal gaps between unequal neighbours snap on both axes', () => {
+  const moving=node('m',176,176,80,80);
+  const targets=[node('l',0,180,100,80),node('r',340,180,140,80),node('t',180,0,80,100),node('b',180,340,80,140)];
+  const result=snapMovement([moving,...targets],starts(moving),0,0,1);
+  assert.equal(result.dx,4); assert.equal(result.dy,4);
+  for(const axis of ['x','y']) {
+    const guide=result.guides.find(g=>g.kind==='spacing'&&g.axis===axis);
+    assert.ok(guide);assert.equal(guide.segments.length,2);
+    assert.ok(guide.segments.every(s=>Math.abs(axis==='x'?s.x2-s.x1:s.y2-s.y1)===80));
+  }
+});
+
+test('extends equal spacing to either side and vertically', () => {
+  for(const axis of ['x','y']) for(const side of [-1,1]) {
+    const n=(id,p)=>node(id,axis==='x'?p:0,axis==='y'?p:0);
+    const moving=n('m',side<0?-144:294),a=n('a',0),b=n('b',150);
+    const result=snapMovement([moving,a,b],starts(moving),0,0,1);
+    assert.equal(axis==='x'?result.dx:result.dy,side<0?-6:6);
+    assert.ok(result.guides.some(g=>g.kind==='spacing'&&g.axis===axis));
+  }
+});
+
+test('spacing ignores different rows, preserves selection offsets and honors zoom tolerance', () => {
+  const a=node('a',0,0),b=node('b',150,0),m=node('m',294,0);
+  assert.equal(snapMovement([a,b,m],starts(m),0,0,2).dx,0);
+  assert.equal(snapMovement([a,b,{...m,y:500}],starts({...m,y:500}),0,0,1).guides.some(g=>g.kind==='spacing'),false);
+  const child=node('child',314,20,20,20);
+  const result=snapMovement([a,b,m,child],starts(m,child),0,0,1);
+  assert.equal(result.dx,6);
+  assert.equal(child.x+result.dx-(m.x+result.dx),20);
+});

@@ -11,9 +11,10 @@ async function harness(initial, options = {}) {
   let text = JSON.stringify(initial);
   let receive, change, dispose, willSave, flushDraft;
   const messages = [];
+  const commands = [];
   const watcherCallbacks = [];
   const uri = { fsPath: '/workspace/test.canvas', toString: () => 'file:///workspace/test.canvas' };
-  const document = { uri, version: 1, getText: () => text, get lineCount() { return text.split('\n').length; } };
+  const document = { uri, save: options.saveDocument || (async () => true), version: 1, getText: () => text, get lineCount() { return text.split('\n').length; } };
   function external(data) {
     text = typeof data === 'string' ? data : JSON.stringify(data);
     document.version++;
@@ -21,6 +22,7 @@ async function harness(initial, options = {}) {
   }
   const vscode = {
     Uri: { file: p => ({ fsPath: p }), joinPath: (u, ...p) => ({ fsPath: path.join(u.fsPath, ...p) }) },
+    commands: { executeCommand: async name => { commands.push(name); } },
     RelativePattern: class {},
     Range: class { constructor(...args) { this.args = args; } },
     WorkspaceEdit: class { replace(_uri, _range, content) { this.content = content; } },
@@ -98,7 +100,7 @@ async function harness(initial, options = {}) {
     willSave({ document, waitUntil: promise => waits.push(promise) });
     await Promise.all(waits);
   }
-  return { provider, fileChanged: name => watcherCallbacks.forEach(fn => fn({fsPath:name,toString:()=>`file://${name}`})), document, messages, external, ready, send, receive, until, participantSave, dispose: () => dispose(), data: () => JSON.parse(text) };
+  return { commands, provider, fileChanged: name => watcherCallbacks.forEach(fn => fn({fsPath:name,toString:()=>`file://${name}`})), document, messages, external, ready, send, receive, until, participantSave, dispose: () => dispose(), data: () => JSON.parse(text) };
 }
 
 test('provider merges a stale-base independent edit and delivers immediate undo and redo', async () => {
@@ -199,4 +201,29 @@ test('provider routes command palette actions to the focused canvas and forgets 
   assert.deepEqual(h.messages.filter(m => m.type === 'canvasCommand').map(m => m.command), ['export', 'jumpToGroup']);
   h.dispose();
   assert.equal(h.provider.activeResource(), undefined);
+});
+
+
+test('history waits for an explicit disk save and the save acknowledgement follows persistence', async () => {
+  let finish;
+  const diskSave=new Promise(resolve=>{finish=resolve;});
+  const h=await harness({nodes:[card('a')],edges:[]},{saveDocument:()=>diskSave});
+  await h.ready();
+  await h.receive({type:'saveDocument',requestId:50,baseVersion:1,data:{nodes:[card('a','moved')],edges:[]}});
+  await tick();
+  const history=h.receive({type:'history',direction:'undo',requestId:51});
+  await tick();
+  assert.equal(h.commands.length,0);
+  assert.equal(h.messages.some(m=>m.type==='saved'),false);
+  finish(true);await history;
+  assert.deepEqual(h.commands,['undo']);
+  assert.ok(h.messages.findIndex(m=>m.type==='saved') < h.messages.findIndex(m=>m.type==='historyApplied'));
+});
+
+test('an explicit save failure is rejected without acknowledging a successful save', async () => {
+  const h=await harness({nodes:[card('a')],edges:[]},{saveDocument:async()=>false});
+  await h.ready();
+  await h.receive({type:'saveDocument',requestId:60,baseVersion:1,data:{nodes:[card('a','edited')],edges:[]}});
+  await h.until(()=>h.messages.some(m=>m.requestId===60));
+  assert.equal(h.messages.find(m=>m.requestId===60).type,'saveRejected');
 });

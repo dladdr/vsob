@@ -34,6 +34,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     let disposed = false;
     let expectedContent: string | undefined;
     let saveQueue = Promise.resolve();
+    let internalDocumentSave = false;
     let renderSequence = 0;
     let flushSequence = 0;
     const flushWaiters = new Map<number, () => void>();
@@ -92,6 +93,14 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
         try { success = await vscode.workspace.applyEdit(edit); } finally { expectedContent = undefined; }
         if (!success) { await updateWebview('saveRejected', message.requestId, 'Workspace edit failed'); return; }
       }
+      if (message.type === 'saveDocument') {
+        // This request already contains the flushed canvas snapshot. Its own
+        // will-save hook must not wait for the queue currently executing it.
+        internalDocumentSave = true;
+        try {
+          if (!(await document.save())) throw new Error('Document save failed');
+        } finally { internalDocumentSave = false; }
+      }
       await updateWebview('saved', message.requestId);
     };
 
@@ -130,10 +139,13 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
           return;
         }
         if (message.type === 'history') {
+          saveQueue = saveQueue.then(async () => {
+            if (!vscode.workspace.getConfiguration('obsidianCanvas', document.uri).get('readOnly', false)) {
+              await vscode.commands.executeCommand(message.direction === 'redo' ? 'redo' : 'undo');
+            }
+            await updateWebview('historyApplied', message.requestId);
+          }).catch(() => updateWebview('historyApplied', message.requestId, 'Unable to undo/redo'));
           await saveQueue;
-          if (!vscode.workspace.getConfiguration('obsidianCanvas', document.uri).get('readOnly', false)) {
-            await vscode.commands.executeCommand(message.direction === 'redo' ? 'redo' : 'undo');
-          }
           return;
         }
         if (message.type === 'flushComplete') { flushWaiters.get(message.requestId)?.(); return; }
@@ -148,7 +160,6 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
         }
         if (message.type === 'updateCanvas' || message.type === 'saveDocument') {
           saveQueue = saveQueue.then(() => saveCanvas(message)).catch(() => updateWebview('saveRejected', message.requestId, 'Unable to save canvas'));
-          if (message.type === 'saveDocument') void saveQueue.then(() => document.save());
           return;
         }
         if (message.type === 'clipboardCopy') {
@@ -172,7 +183,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     });
 
     const saveSub = vscode.workspace.onWillSaveTextDocument?.((event) => {
-      if (event.document.uri.toString() !== document.uri.toString()) return;
+      if (event.document.uri.toString() !== document.uri.toString() || internalDocumentSave) return;
       const requestId = ++flushSequence;
       const flushed = new Promise<void>((resolve) => {
         const timeout = setTimeout(() => { flushWaiters.delete(requestId); resolve(); }, 1000);

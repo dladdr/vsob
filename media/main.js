@@ -32,7 +32,7 @@
     if (preferences.modifierKey === 'meta') return event.metaKey;
     return event.ctrlKey || event.metaKey;
   }
-  function readOnly() { return !!preferences.readOnly; }
+  function readOnly() { return !!preferences.readOnly || !!historyPending; }
 
   // @ts-ignore
   const vscodeApi = acquireVsCodeApi();
@@ -162,7 +162,9 @@
 
   function flushSave(saveDocument) {
     if (saveDocument === true) saveDocumentPending = true;
+    if (saveTimeout) clearTimeout(saveTimeout);
     saveTimeout = null;
+    if (mode === 'dragging' || mode === 'resizing' || mode === 'connecting') return;
     if (pendingRefresh && mode === 'idle' && !syncConflict) refreshMergedCanvas();
     if (!canvasData || syncConflict || inFlight || readOnly()) return;
     var clean = cleanCanvas();
@@ -173,6 +175,31 @@
     var type = saveDocumentPending ? 'saveDocument' : 'updateCanvas';
     saveDocumentPending = false;
     vscodeApi.postMessage({ type: type, data: clean, baseVersion: documentVersion, requestId: requestId });
+  }
+
+  var historyQueue = Promise.resolve(), historyPending = null;
+  function finishHistory(ok) {
+    if (!historyPending) return;
+    var pending = historyPending; historyPending = null;
+    clearTimeout(pending.timer); pending.resolve(ok);
+  }
+  function requestHistory(direction) {
+    historyQueue = historyQueue.then(async function() {
+      if (readOnly()) return false;
+      if (!(await window.CanvasApp.flush())) return false;
+      if (saveTimeout) clearTimeout(saveTimeout);
+      saveTimeout = null;
+      // Old harnesses have no host revision protocol.
+      if (documentVersion === null) { vscodeApi.postMessage({ type:'history', direction:direction }); return true; }
+      return new Promise(function(resolve) {
+        var requestId = ++requestSequence;
+        historyPending = { requestId:requestId, resolve:resolve, timer:setTimeout(function() {
+          statusEl.textContent = 'Undo/redo did not complete. Try again.'; finishHistory(false);
+        }, 10000) };
+        vscodeApi.postMessage({ type:'history', direction:direction, requestId:requestId });
+      });
+    });
+    return historyQueue;
   }
 
   function completeFlush() {
@@ -238,7 +265,8 @@
       doPaste(message.text);
       return;
     }
-    if (message.type !== 'render' && message.type !== 'saved' && message.type !== 'saveRejected') return;
+    if (message.type !== 'render' && message.type !== 'saved' && message.type !== 'saveRejected' && message.type !== 'historyApplied') return;
+    var historyAck = message.type === 'historyApplied' && historyPending && historyPending.requestId === message.requestId;
     if (!message.model || message.model.error) {
       if (saveTimeout) clearTimeout(saveTimeout);
       saveTimeout = null;
@@ -252,10 +280,12 @@
       var stored = (vscodeApi.getState() || {}).recoveryDraft;
       if (stored) { var copy = document.createElement('button'); copy.textContent = 'Copy draft'; copy.onclick = function() { vscodeApi.postMessage({ type: 'clipboardCopy', text: JSON.stringify(stored, null, 2) }); }; statusEl.appendChild(copy); }
       completeFlush();
+      if (historyAck) finishHistory(false);
       return;
     }
     if (typeof message.version === 'number' && documentVersion !== null && message.version < documentVersion) {
       if (inFlight && message.requestId === inFlight.requestId) { inFlight = null; flushSave(); completeFlush(); }
+      if (historyAck) finishHistory(!message.reason);
       return;
     }
     var incoming = message.model.sourceData || message.model.data;
@@ -304,21 +334,23 @@
     if (syncConflict || merged.conflicts.length || message.type === 'saveRejected') {
       canvasData = enriched;
       showConflict(merged.conflicts.length ? merged.conflicts : ['save rejected']);
+      if (historyAck) finishHistory(false);
       completeFlush();
       return;
     }
-    if (mode === 'dragging' || mode === 'resizing' || mode === 'connecting') {
+    if (mode === 'connecting') {
       dragState = null; resizeState = null;
       if (connectState && connectState.tempPath) connectState.tempPath.remove();
       connectState = null; mode = 'idle'; clearSnapGuides();
     }
-    if (mode === 'editing') {
+    if (mode === 'editing' || mode === 'dragging' || mode === 'resizing') {
       // Preserve object identities held by gesture/editor closures.
       canvasData.nodes.forEach(function(n) { var next = enriched.nodes.find(function(v) { return v.id === n.id; }); if (next) assignOwn(n, next); });
       enriched.nodes = enriched.nodes.map(function(n) { return findNode(n.id) || n; });
       canvasData = enriched;
       pendingRefresh = true;
     } else renderCanvas({ data: enriched, sourceData: sourceData });
+    if (historyAck) finishHistory(!message.reason);
     if (message.type === 'saved') { if (saveDocumentPending || flushRequestId !== null || publicFlushWaiters.length) { flushSave(); completeFlush(); } else scheduleSave(); }
   });
 
@@ -891,6 +923,7 @@
     input.select();
 
     function finish() {
+      document.removeEventListener('mousedown', outside, true);
       if (!input.parentElement) return;
       var val = input.value.trim();
       if (val) { edge.label = val; } else { delete edge.label; delete edge.text; }
@@ -900,11 +933,15 @@
       selectEdge(edge.id);
       scheduleSave();
     }
-    input.addEventListener('blur', finish);
+    // VS Code can temporarily move focus to handle native clipboard commands.
+    // Finish on an actual outside click, as the text-card editor does.
+    function outside(event) {
+      if (!input.contains(event.target)) finish();
+    }
+    document.addEventListener('mousedown', outside, true);
     input.addEventListener('keydown', function(e) {
-      if (e.key === 'Enter') { input.removeEventListener('blur', finish); finish(); }
-      if (e.key === 'Escape') { input.removeEventListener('blur', finish); finish(); }
-      e.stopPropagation();
+      if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); finish(); }
+      if (!((e.ctrlKey || e.metaKey) && ['c','x','v','a'].includes(e.key.toLowerCase()))) e.stopPropagation();
     });
   }
 
@@ -1122,8 +1159,8 @@
     var key = e.key.toLowerCase();
     if (key !== 'c' && key !== 'x' && key !== 'v') return;
 
-    // When editing a textarea, let native browser copy/cut/paste handle it
-    if (mode === 'editing') return;
+    // Native text controls (including group names and dialogs) own their clipboard.
+    if (mode === 'editing' || e.target.closest('input,textarea,select,[contenteditable="true"]')) return;
 
     // Canvas mode
     e.preventDefault();
@@ -1268,7 +1305,8 @@
   function positionToolbar(node) {
     if (!toolbarEl) return;
     toolbarEl.style.left = (node.x + node.width / 2) + 'px';
-    toolbarEl.style.top = (node.y - 12) + 'px';
+    var label = node.type === 'group' && nodeElMap.get(node.id)?.querySelector('.group-label');
+    toolbarEl.style.top = (node.y - 12 - (label ? label.offsetHeight + 4 : 0)) + 'px';
   }
 
   function hideToolbar() {
@@ -1476,6 +1514,8 @@
     input.className = 'group-label-editor';
     input.value = node.label || '';
     var originalLabel = input.value;
+    var label = nodeElMap.get(nodeId)?.querySelector('.group-label');
+    if (label) { input.style.width = Math.max(200, label.offsetWidth) + 'px'; label.style.visibility = 'hidden'; }
     input.dataset.editNodeId = nodeId; input.dataset.editField = 'label';
     input.acceptRemoteValue = function(value) { input.value = value; originalLabel = value; };
     input.addEventListener('input', function() { node.label = input.value; scheduleSave(); });
@@ -1487,6 +1527,7 @@
     input.select();
 
     function finish() {
+      document.removeEventListener('mousedown', outside, true);
       if (!input.parentElement) return;
       var val = input.value.trim();
       node.label = val;
@@ -1503,11 +1544,15 @@
       selectNode(nodeId);
       scheduleSave();
     }
-    input.addEventListener('blur', finish);
+    // VS Code can temporarily move focus to handle native clipboard commands.
+    // Finish on an actual outside click, as the text-card editor does.
+    function outside(event) {
+      if (!input.contains(event.target)) finish();
+    }
+    document.addEventListener('mousedown', outside, true);
     input.addEventListener('keydown', function(e) {
-      if (e.key === 'Enter') { input.removeEventListener('blur', finish); finish(); }
-      if (e.key === 'Escape') { input.removeEventListener('blur', finish); finish(); }
-      e.stopPropagation();
+      if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); finish(); }
+      if (!((e.ctrlKey || e.metaKey) && ['c','x','v','a'].includes(e.key.toLowerCase()))) e.stopPropagation();
     });
   }
 
@@ -1571,10 +1616,16 @@
     if (event.shiftKey) { if (Math.abs(dx) >= Math.abs(dy)) dy = 0; else dx = 0; }
     dx = Math.round(dx);
     dy = Math.round(dy);
-    if (preferences.grid && !spaceHeld) { var firstStart = dragState.nodeStarts.values().next().value; var gridSize = preferences.gridSize || 20; dx = Math.round((firstStart.x + dx) / gridSize) * gridSize - firstStart.x; dy = Math.round((firstStart.y + dy) / gridSize) * gridSize - firstStart.y; }
-    var snapped = snappingEnabled && !spaceHeld && !preferences.grid
+    var snapped = snappingEnabled && !spaceHeld
       ? window.CanvasSnapping.snapMovement(canvasData.nodes, dragState.nodeStarts, dx, dy, scale)
-      : { dx: dx, dy: dy, guides: [] };
+      : { dx:dx, dy:dy, guides:[] };
+    if (preferences.grid && !spaceHeld) {
+      var firstStart=dragState.nodeStarts.values().next().value,gridSize=preferences.gridSize||20;
+      if (!snapped.guides.some(function(g){return g.axis==='x';})) snapped.dx=Math.round((firstStart.x+dx)/gridSize)*gridSize-firstStart.x;
+      if (!snapped.guides.some(function(g){return g.axis==='y';})) snapped.dy=Math.round((firstStart.y+dy)/gridSize)*gridSize-firstStart.y;
+      // Rebuild guides at the final position without applying further corrections.
+      if (snappingEnabled) snapped.guides=window.CanvasSnapping.snapMovement(canvasData.nodes,dragState.nodeStarts,snapped.dx,snapped.dy,Infinity).guides;
+    }
     dx = Math.round(snapped.dx);
     dy = Math.round(snapped.dy);
     if (event.shiftKey) { if (Math.abs(dx) >= Math.abs(dy)) dy = 0; else dx = 0; }
@@ -1622,6 +1673,31 @@
     clearSnapGuides();
     var circles = new Set();
     guides.forEach(function(guide) {
+      if (guide.kind === 'spacing') {
+        var group=svgEl('g'); group.setAttribute('class','snap-spacing'); group.dataset.axis=guide.axis;
+        guide.segments.forEach(function(segment) {
+          var line=svgEl('line');
+          ['x1','y1','x2','y2'].forEach(function(key){line.setAttribute(key,String(segment[key]));});
+          group.appendChild(line);
+          var gap=Math.hypot(segment.x2-segment.x1,segment.y2-segment.y1);
+          if (gap*scale>24) {
+            var label=svgEl('text'); label.textContent=String(Math.round(gap*100)/100);
+            label.setAttribute('x',String((segment.x1+segment.x2)/2+(guide.axis==='y'?6/scale:0)));
+            label.setAttribute('y',String((segment.y1+segment.y2)/2-(guide.axis==='x'?6/scale:0)));
+            label.setAttribute('text-anchor',guide.axis==='x'?'middle':'start');
+            label.setAttribute('font-size',String(11/scale)); label.setAttribute('fill','var(--purple)');
+            group.appendChild(label);
+          }
+          [[segment.x1,segment.y1],[segment.x2,segment.y2]].forEach(function(point) {
+            var cap=svgEl('line'),r=4/scale;
+            cap.setAttribute('x1',String(point[0]-(guide.axis==='y'?r:0)));
+            cap.setAttribute('x2',String(point[0]+(guide.axis==='y'?r:0)));
+            cap.setAttribute('y1',String(point[1]-(guide.axis==='x'?r:0)));
+            cap.setAttribute('y2',String(point[1]+(guide.axis==='x'?r:0))); group.appendChild(cap);
+          });
+        });
+        snapGuidesEl.appendChild(group); return;
+      }
       var points = guide.points.slice().sort(function(a, b) {
         return guide.axis === 'x' ? a.y - b.y : a.x - b.x;
       });
@@ -2671,7 +2747,7 @@
     if (typeof settings.snapping === 'boolean') snappingEnabled = settings.snapping;
     document.body.classList.toggle('canvas-read-only', readOnly());
     document.body.classList.toggle('canvas-hide-labels', preferences.showLabels === false);
-    if (readOnly()) { stageEl.querySelectorAll('.node-text-editor,.group-label-editor,.edge-label-editor').forEach(function(el) { el.remove(); }); hideConnectContextMenu(); if(connectState){connectState.tempGroup.remove();connectState=null;} mode = 'idle'; dragState = resizeState = null; }
+    if (readOnly()) { stageEl.querySelectorAll('.node-text-editor,.group-label-editor,.edge-label-editor').forEach(function(el) { el.remove(); }); stageEl.querySelectorAll('.group-label').forEach(function(el) { el.style.visibility = ''; }); hideConnectContextMenu(); if(connectState){connectState.tempGroup.remove();connectState=null;} mode = 'idle'; dragState = resizeState = null; }
     applyTransform();
     window.dispatchEvent(new CustomEvent('canvas-settings-changed', { detail: preferences }));
   }
@@ -2729,6 +2805,7 @@
       getNodeElement: function(id) { return nodeElMap.get(id); }, isReadOnly: readOnly,
       getViewport: function() { var r=viewportEl.getBoundingClientRect(); return { panX:panX,panY:panY,baseOffsetX:baseOffsetX,baseOffsetY:baseOffsetY,scale:scale,width:r.width,height:r.height }; },
       getViewCenter: function() { var r=viewportEl.getBoundingClientRect();return clientToCanvas(r.width/2+r.left,r.height/2+r.top); },
+      history: requestHistory,
       sendMessage: function(message) { vscodeApi.postMessage(message); }, postMessage: function(message) { vscodeApi.postMessage(message); },
       mutate: publicMutate, refresh: publicRefresh, save: scheduleSave, scheduleSave: scheduleSave, select: selectNodes,
       addNodes: function(nodes,edges) { return addRawNodes(nodes,edges,false,false); }, importNodes: function(nodes,edges) { return addRawNodes(nodes,edges,true,true); },

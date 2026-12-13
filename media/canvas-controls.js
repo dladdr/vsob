@@ -307,13 +307,8 @@
       var target = e.target.closest("[data-action]");
       if (!target) return;
       var action = target.dataset.action;
+      if (action === "undo" || action === "redo") { app.history(action); return; }
       if (target.dataset.mutates && app.isReadOnly()) return;
-      if (action === "undo" || action === "redo") {
-        app.flush().then(function (ok) {
-          if (ok !== false)
-            app.sendMessage({ type: "history", direction: action });
-        });
-      }
       if (action === "zoom-in") app.zoom(1.2);
       if (action === "zoom-out") app.zoom(1 / 1.2);
       if (action === "fit") app.fit();
@@ -334,15 +329,8 @@
         ["z", "y"].includes(e.key.toLowerCase())
       ) {
         e.preventDefault();
-        if (!app.isReadOnly()) {
-          app.flush().then(function (ok) {
-            if (ok !== false)
-              app.sendMessage({
-                type: "history",
-                direction:
-                  e.key.toLowerCase() === "y" || e.shiftKey ? "redo" : "undo",
-              });
-          });
+        if (!app.getSettings().readOnly) {
+          app.history(e.key.toLowerCase() === "y" || e.shiftKey ? "redo" : "undo");
         }
       }
     });
