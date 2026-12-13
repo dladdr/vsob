@@ -80,7 +80,7 @@ exports.run = async function() {
   // WorkspaceEdit implementation. Only the webview transport is captured.
   const { ObsidianCanvasEditorProvider } = require('../../out/editorProvider.js');
   const messages = [];
-  let receive, disposeProvider;
+  let receive, disposeProvider, duplicateSaveOnFlush = false;
   await new ObsidianCanvasEditorProvider(extension).resolveCustomTextEditor(document, {
     webview: {
       options: {},
@@ -88,7 +88,13 @@ exports.run = async function() {
       onDidReceiveMessage: callback => { receive = callback; return new vscode.Disposable(() => {}); },
       postMessage: async message => {
         messages.push(message);
-        if (message.type === 'flushRequest') await receive({ type: 'flushComplete', requestId: message.requestId });
+        if (message.type === 'flushRequest') {
+          if (duplicateSaveOnFlush) {
+            duplicateSaveOnFlush = false;
+            await receive({type:'saveDocument',requestId:700,baseVersion:document.version,data:JSON.parse(document.getText())});
+          }
+          await receive({ type: 'flushComplete', requestId: message.requestId });
+        }
         return true;
       },
     },
@@ -126,6 +132,9 @@ exports.run = async function() {
     await receive({ type: 'saveDocument', data: moved, baseVersion: document.version, requestId: requestId + 20 });
     await eventually(() => messages.some(m => m.type === 'saved' && m.requestId === requestId + 20));
     assert.equal(JSON.parse(await fs.readFile(filename, 'utf8')).nodes[0].x, x);
+    await receive({ type:'saveDocument', data:moved, baseVersion:document.version, requestId:requestId+40 });
+    await eventually(() => messages.some(m => m.requestId === requestId + 40));
+    assert.equal(messages.find(m => m.requestId === requestId + 40).type, 'saved', 'saving an already clean canvas succeeds');
   }
   for (const [index, x] of [110, beforeMoves.nodes[0].x].entries()) {
     const requestId = 300 + index;
@@ -140,6 +149,14 @@ exports.run = async function() {
   assert.equal(messages.find(m => m.type === 'historyApplied' && m.requestId === 400).model.sourceData.nodes[0].x, 110);
   console.log('PASS: move/save/undo/redo restores each geometry through the production history protocol');
   await document.save();
+  const doubleSaved = JSON.parse(document.getText()); doubleSaved.nodes[0].x = 245;
+  await receive({type:'updateCanvas',requestId:699,baseVersion:document.version,data:doubleSaved});
+  await eventually(() => messages.some(m => m.requestId === 699));
+  duplicateSaveOnFlush = true;
+  await document.save();
+  await eventually(() => messages.some(m => m.requestId === 700));
+  assert.equal(messages.find(m => m.requestId === 700).type,'saved','native save plus webview save must not reject an already successful write');
+  console.log('PASS: overlapping native/webview save completes once without a false conflict');
   disposeProvider();
   console.log('PASS: production provider messages edit, persist, undo and redo the real document with immediate render updates');
 

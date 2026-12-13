@@ -220,10 +220,13 @@
     return out;
   }
 
-  function showConflict(paths) {
+  var conflictNotice = null;
+  function showConflict(paths, saveRejected, preserveNotice) {
+    if (!preserveNotice || !conflictNotice) conflictNotice = {paths:paths, saveRejected:saveRejected};
+    paths = conflictNotice.paths; saveRejected = conflictNotice.saveRejected;
     syncConflict = true;
     vscodeApi.setState(assignOwn({}, vscodeApi.getState() || {}, { recoveryDraft: cleanCanvas() }));
-    statusEl.textContent = 'Canvas changed elsewhere (' + paths.join(', ') + '). Your draft is preserved. ';
+    statusEl.textContent = (saveRejected ? 'Unable to save canvas (' : 'Canvas changed elsewhere (') + paths.join(', ') + '). Your draft is preserved. ';
     var recover = document.createElement('button');
     recover.textContent = 'Copy draft';
     recover.onclick = function() { vscodeApi.postMessage({ type: 'clipboardCopy', text: JSON.stringify(cleanCanvas(), null, 2) }); };
@@ -300,7 +303,10 @@
     if (message.type === 'saved') (sourceData.nodes || []).forEach(function(n) { importedNodeSources.delete(n.id); });
     if (typeof message.version === 'number') documentVersion = message.version;
     var recoverable = (vscodeApi.getState() || {}).recoveryDraft;
-    if (!hadCanvas && recoverable) merged = { data: recoverable, conflicts: ['recovered draft'] };
+    if (!hadCanvas && recoverable) {
+      if (window.CanvasSync.equal(recoverable, incoming)) vscodeApi.setState(assignOwn({}, vscodeApi.getState() || {}, { recoveryDraft:null }));
+      else merged = { data: recoverable, conflicts: ['recovered draft'] };
+    }
     // Recovery and delete/edit conflicts can retain raw nodes absent from the host snapshot.
     // Keep their reserved-looking fields before adding preview enrichment.
     var hostIds = new Set((sourceData.nodes || []).map(function(n) { return n.id; }));
@@ -333,7 +339,7 @@
     }
     if (syncConflict || merged.conflicts.length || message.type === 'saveRejected') {
       canvasData = enriched;
-      showConflict(merged.conflicts.length ? merged.conflicts : ['save rejected']);
+      showConflict(merged.conflicts.length ? merged.conflicts : [message.reason || 'save rejected'], message.type === 'saveRejected', syncConflict && !merged.conflicts.length && message.type !== 'saveRejected');
       if (historyAck) finishHistory(false);
       completeFlush();
       return;

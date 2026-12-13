@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Coalesce overlapping native and webview saves, acknowledge after disk persistence, and avoid false save-conflict warnings.
+- Clear recovery drafts already identical to the saved document and retain specific failure reasons across refreshes.
+
 - Render colored groups translucently and pass interior clicks to their cards, including older canvases that list groups after their contents.
 - Replace the permanent bottom toolbars with an on-demand Canvas Tools panel, available from the background context menu and Command Palette.
 - Wait for pending PDF page rendering before exporting it to PNG.

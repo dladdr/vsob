@@ -173,3 +173,25 @@ test('Cmd-click opens an enriched Markdown file through real hit testing', async
   await page.locator('.node').click({ modifiers: ['Meta'] });
   await expect.poll(() => page.evaluate(() => window.bridgeMessages.filter(m => m.type === 'openFile').map(m => m.path))).toEqual(['/workspace/note.md']);
 });
+
+test('a recovered draft matching the saved canvas clears without a false conflict', async ({ page }) => {
+  const saved=canvas('Already saved');
+  await page.evaluate(saved=>localStorage.setItem('webviewState',JSON.stringify({recoveryDraft:saved})),saved);
+  await render(page,saved,1);
+  await expect(page.locator('.node')).toContainText('Already saved');
+  await expect(page.getByRole('button',{name:'Load latest'})).toHaveCount(0);
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('webviewState')).recoveryDraft)).toBeNull();
+});
+
+test('save failures show the host reason without blaming external changes and preserve the draft', async ({ page }) => {
+  const original=canvas('Unchanged source');
+  await render(page,original,1);
+  await page.evaluate(()=>window.CanvasApp.mutate(data=>data.nodes[0].x=80));
+  const request=await updates(page,1);
+  await message(page,{type:'saveRejected',requestId:request.requestId,version:1,reason:'Document save failed',model:{data:original,sourceData:original}});
+  await expect(page.locator('#status')).toContainText('Unable to save canvas (Document save failed)');
+  await expect(page.locator('#status')).not.toContainText('changed elsewhere');
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('webviewState')).recoveryDraft.nodes[0].x)).toBe(80);
+  await render(page,original,2);
+  await expect(page.locator('#status')).toContainText('Unable to save canvas (Document save failed)');
+});

@@ -2,7 +2,7 @@
 
 This ledger follows all 65 rows in the original [audit](obsidian-canvas-parity.md). The branch provides a production implementation for the 64 desktop rows; mobile gestures retain the original outside-scope classification. “Available” describes our implementation, not proof of identical behavior in a named native Obsidian build. Test links cover the associated feature groups; not every native variation has a separate acceptance test.
 
-Validation: **75 unit/provider tests, 85 browser UI tests, twelve VS Code host checks, plus an isolated packaged-runtime smoke check**. A [feature tour canvas](../test-workspace/parity-demo.canvas) includes local note, PDF, audio and Bases fixtures.
+Validation: **75 unit/provider tests, 87 browser UI tests, thirteen VS Code host checks, plus an isolated packaged-runtime smoke check**. A [feature tour canvas](../test-workspace/parity-demo.canvas) includes local note, PDF, audio and Bases fixtures.
 
 An [independent review follow-up](review-follow-up.md) records the correctness and native-behavior fixes.
 

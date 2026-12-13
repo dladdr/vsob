@@ -35,6 +35,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     let expectedContent: string | undefined;
     let saveQueue = Promise.resolve();
     let internalDocumentSave = false;
+    let nativeSave: { done: Promise<void>; resolve: () => void; requests: number[]; timer: ReturnType<typeof setTimeout> } | undefined;
     let renderSequence = 0;
     let flushSequence = 0;
     const flushWaiters = new Map<number, () => void>();
@@ -67,6 +68,15 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
       await webviewPanel.webview.postMessage({ type, model, version, requestId, reason });
     };
 
+    const finishNativeSave = async (success: boolean, reason?: string): Promise<void> => {
+      const state = nativeSave;
+      if (!state) return;
+      nativeSave = undefined;
+      clearTimeout(state.timer);
+      state.resolve();
+      await Promise.all(state.requests.map(requestId => updateWebview(success ? 'saved' : 'saveRejected', requestId, reason)));
+    };
+
     const saveCanvas = async (message: any): Promise<void> => {
       if (disposed) return;
       if (vscode.workspace.getConfiguration('obsidianCanvas', document.uri).get('readOnly', false)) { await updateWebview('saveRejected', message.requestId, 'Canvas is read-only'); return; }
@@ -94,6 +104,12 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
         if (!success) { await updateWebview('saveRejected', message.requestId, 'Workspace edit failed'); return; }
       }
       if (message.type === 'saveDocument') {
+        if (nativeSave) {
+          // A native Save is already waiting for this canvas flush. Starting
+          // another document.save() here would recursively wait for itself.
+          nativeSave.requests.push(message.requestId);
+          return; // Acknowledge from onDidSave, after the existing write finishes.
+        }
         // This request already contains the flushed canvas snapshot. Its own
         // will-save hook must not wait for the queue currently executing it.
         internalDocumentSave = true;
@@ -139,6 +155,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
           return;
         }
         if (message.type === 'history') {
+          await nativeSave?.done;
           saveQueue = saveQueue.then(async () => {
             if (!vscode.workspace.getConfiguration('obsidianCanvas', document.uri).get('readOnly', false)) {
               await vscode.commands.executeCommand(message.direction === 'redo' ? 'redo' : 'undo');
@@ -159,7 +176,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
           return;
         }
         if (message.type === 'updateCanvas' || message.type === 'saveDocument') {
-          saveQueue = saveQueue.then(() => saveCanvas(message)).catch(() => updateWebview('saveRejected', message.requestId, 'Unable to save canvas'));
+          saveQueue = saveQueue.then(() => saveCanvas(message)).catch(error => updateWebview('saveRejected', message.requestId, error instanceof Error ? error.message : String(error)));
           return;
         }
         if (message.type === 'clipboardCopy') {
@@ -184,6 +201,13 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
 
     const saveSub = vscode.workspace.onWillSaveTextDocument?.((event) => {
       if (event.document.uri.toString() !== document.uri.toString() || internalDocumentSave) return;
+      if (!nativeSave && typeof vscode.workspace.onDidSaveTextDocument === 'function') {
+        let resolve = (): void => {};
+        const done = new Promise<void>(complete => { resolve = complete; });
+        const timer = setTimeout(() => { void finishNativeSave(false, 'Document save did not complete'); }, 30000);
+        timer.unref?.();
+        nativeSave = { done, resolve, timer, requests: [] };
+      }
       const requestId = ++flushSequence;
       const flushed = new Promise<void>((resolve) => {
         const timeout = setTimeout(() => { flushWaiters.delete(requestId); resolve(); }, 1000);
@@ -192,6 +216,10 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
       void webviewPanel.webview.postMessage({ type: 'flushRequest', requestId });
       event.waitUntil(flushed.then(() => saveQueue).then(() => []));
     });
+    const didSaveSub = vscode.workspace.onDidSaveTextDocument?.(saved => {
+      if (saved.uri.toString() === document.uri.toString()) void finishNativeSave(true);
+    });
+
     const createWatchers = () => vscode.workspace.createFileSystemWatcher ? [...new Map([baseDirUri, ...workspaceRoots, vscode.Uri.file(referenceRoot(document))].map(root => [root.fsPath, root])).values()].map((root) => {
       const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**/*'));
       const refresh = (uri: vscode.Uri): void => {
@@ -231,6 +259,8 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
       changeSub.dispose();
       configSub.dispose();
       saveSub?.dispose();
+      didSaveSub?.dispose();
+      void finishNativeSave(false, 'Editor closed before save completed');
       watchers.forEach((watcher) => watcher.dispose());
       flushWaiters.forEach((resolve) => resolve());
     });

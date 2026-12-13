@@ -83,5 +83,5 @@
     }
     return { data: visit(base || {}, local || {}, remote || {}, '$'), conflicts: conflicts };
   }
-  return { merge: merge };
+  return { merge: merge, equal: equal };
 });
