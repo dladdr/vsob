@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4
+
+- Undo and redo one move or group resize at a time. Resize handles and editing controls stay available after undo.
+- Save the latest card positions even when an earlier edit, preview refresh or disk write is still in progress. Moving or resizing a card keeps its linked previews loaded.
+- Finish pending saves on mouse release or focus loss. Dragging across a web preview no longer loses the release, and save acknowledgements no longer interrupt drawing a connection.
+- Keep the original group and its cards in place when duplicating by dragging.
+- Preserve the next edit after loading the latest revision, avoid spurious undo steps on blank files, and prevent a delayed undo from affecting a different editor.
+
 ## 1.0.3
 
 - Register save completion before the save RPC, including when the native shortcut returns early before its will-save event, and wait for the successful disk-write notification.

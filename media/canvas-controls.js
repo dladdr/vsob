@@ -328,19 +328,6 @@
       if (action === "help") help.showModal();
       if (action === "export") showExport();
     });
-    window.addEventListener("keydown", function (e) {
-      if (e.target.closest('input,textarea,select,[contenteditable="true"]'))
-        return;
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        ["z", "y"].includes(e.key.toLowerCase())
-      ) {
-        e.preventDefault();
-        if (!app.getSettings().readOnly) {
-          app.history(e.key.toLowerCase() === "y" || e.shiftKey ? "redo" : "undo");
-        }
-      }
-    });
     function drawGroup() {
       if (app.isReadOnly()) return;
       bar.querySelector('[data-action="draw-group"]').classList.add("active");

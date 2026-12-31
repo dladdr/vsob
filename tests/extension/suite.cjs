@@ -160,6 +160,37 @@ exports.run = async function() {
   await eventually(() => messages.some(m => m.requestId === 700));
   assert.equal(messages.find(m => m.requestId === 700).type,'saved','native save plus webview save must not reject an already successful write');
   console.log('PASS: overlapping native/webview save completes once without a false conflict');
+  const connected = {
+    nodes: [
+      { id: 'group', type: 'group', label: 'Group', x: 0, y: 0, width: 400, height: 300 },
+      { ...doubleSaved.nodes[0], text: '[[Rich note]]', x: 40, y: 40 },
+      { id: 'link', type: 'link', url: 'https://example.org', x: 480, y: 0, width: 200, height: 100 },
+    ],
+    edges: [{ id: 'edge', fromNode: 'saved', toNode: 'link' }],
+  };
+  async function apply(type, data, requestId) {
+    await receive({ type, data, requestId, baseVersion: document.version });
+    await eventually(() => messages.some(m => m.type === 'saved' && m.requestId === requestId));
+    return messages.find(m => m.type === 'saved' && m.requestId === requestId);
+  }
+  await apply('updateCanvas', connected, 801);
+  const move = structuredClone(connected);
+  move.nodes[1].x = 120;
+  assert.equal((await apply('updateCanvas', move, 802)).geometryOnly, true);
+  const resized = structuredClone(move);
+  resized.nodes[0].width = 450;
+  resized.nodes[0].height = 380;
+  await apply('updateCanvas', resized, 803);
+  await apply('saveDocument', resized, 804);
+  assert.deepEqual(JSON.parse(await fs.readFile(filename, 'utf8')), resized);
+  await receive({ type:'history', direction:'undo', requestId:805 });
+  assert.deepEqual(JSON.parse(document.getText()), move, 'undo only the group resize');
+  await apply('saveDocument', move, 806);
+  assert.deepEqual(JSON.parse(await fs.readFile(filename, 'utf8')), move);
+  await receive({ type:'history', direction:'redo', requestId:807 });
+  assert.deepEqual(JSON.parse(document.getText()), resized, 'save after undo preserves redo');
+  await apply('saveDocument', resized, 808);
+  console.log('PASS: consecutive connected-card movement and group resize have independent history and persist after undo/redo');
   disposeProvider();
   console.log('PASS: production provider messages edit, persist, undo and redo the real document with immediate render updates');
 

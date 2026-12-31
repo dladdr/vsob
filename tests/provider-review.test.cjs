@@ -79,12 +79,12 @@ async function harness(initial, options = {}) {
   const { ObsidianCanvasEditorProvider } = load(path.join(root, 'out/editorProvider.js'));
   const provider = new ObsidianCanvasEditorProvider({ extensionUri: { fsPath: root } });
   await provider.resolveCustomTextEditor(document, {
-    active: true,
+    get active() { return options.active !== false; },
     webview: { onDidReceiveMessage: cb => { receive = cb; }, postMessage: async m => {
       messages.push(m);
       if (m.type === 'flushRequest') {
         if (flushDraft) await receive({ type: 'updateCanvas', data: flushDraft, requestId: 900, baseVersion: document.version });
-        await receive({ type: 'flushComplete', requestId: m.requestId });
+        if (!options.holdFlush) await receive({ type: 'flushComplete', requestId: m.requestId });
       }
       return true;
     } },
@@ -107,8 +107,76 @@ async function harness(initial, options = {}) {
     await Promise.all(waits);
     didSave(document);
   }
-  return { saveTimeouts, startNativeSave: () => { const waits=[]; willSave({document,waitUntil:p=>waits.push(p)}); return Promise.all(waits); }, finishNativeSave: () => { document.isDirty=false; didSave(document); }, commands, provider, fileChanged: name => watcherCallbacks.forEach(fn => fn({fsPath:name,toString:()=>`file://${name}`})), document, messages, external, ready, send, receive, until, participantSave, dispose: () => dispose(), data: () => JSON.parse(text) };
+  return { saveTimeouts, change, startNativeSave: () => { const waits=[]; willSave({document,waitUntil:p=>waits.push(p)}); return Promise.all(waits); }, finishNativeSave: (dirty = false) => { document.isDirty=dirty; didSave(document); }, commands, provider, fileChanged: name => watcherCallbacks.forEach(fn => fn({fsPath:name,toString:()=>`file://${name}`})), document, messages, external, ready, send, receive, until, participantSave, dispose: () => dispose(), data: () => JSON.parse(text) };
 }
+
+test('geometry acknowledgements skip slow previews and retain a usable next revision', async () => {
+  const original = { nodes: [card('a'), card('b')], edges: [{id:'ab',fromNode:'a',toNode:'b'}] };
+  const h = await harness(original);
+  await h.ready();
+  const moved = { ...original, nodes: [card('b'), { ...card('a'), x: 100 }] };
+  const first = await h.send(moved);
+  assert.equal(first.geometryOnly, true);
+  assert.equal(first.model, undefined);
+  const resized = structuredClone(moved);
+  resized.nodes[0].width = 175;
+  const next = await h.send(resized, 2, first.version);
+  assert.equal(next.geometryOnly, true);
+  assert.deepEqual(h.data(), resized);
+  const changed = structuredClone(resized);
+  changed.nodes[0].text = '[[New reference]]';
+  const preview = await h.send(changed, 3, next.version);
+  assert.deepEqual(JSON.parse(JSON.stringify(preview.model.sourceData)), changed);
+  assert.equal(preview.geometryOnly, undefined);
+});
+
+test('dirty-only and unrelated document events skip refreshes while preview dependencies still update', async () => {
+  const h = await harness({ nodes: [card('a')], edges: [] }, { previewDependencies: {dependencies:['/workspace/note.md']} });
+  await h.ready();
+  const renders = () => h.messages.filter(m => m.type === 'render').length;
+  const edit = fsPath => h.change({ document:{uri:{fsPath,toString:()=>fsPath}}, contentChanges:[{}] });
+  h.change({document:h.document,contentChanges:[]});
+  edit('/workspace/unrelated.md');
+  await tick();
+  assert.equal(renders(), 1);
+  edit('/workspace/note.md');
+  await h.until(() => renders() === 2);
+});
+
+test('a pending undo cannot operate on another editor after a focus switch', async () => {
+  const options = { active: true };
+  const h = await harness({ nodes: [card('a')], edges: [] }, options);
+  await h.ready();
+  await h.startNativeSave();
+  const history = h.receive({ type: 'history', direction: 'undo', requestId: 99 });
+  options.active = false;
+  h.finishNativeSave();
+  await history;
+  assert.deepEqual(h.commands, []);
+  assert.match(h.messages.find(m => m.requestId === 99).reason, /Focus/);
+});
+
+test('a native write of the preceding version cannot acknowledge an explicit save of a dirty canvas', async () => {
+  let writes = 0;
+  const h = await harness({ nodes: [card('a')], edges: [] }, {
+    holdFlush: true,
+    saveDocument: async () => { writes++; h.document.isDirty = false; return true; },
+  });
+  await h.ready();
+  let flushed = false;
+  const participant = h.startNativeSave().then(() => { flushed = true; });
+  const data = { nodes: [{ ...card('a'), x: 123 }], edges: [] };
+  await h.receive({ type: 'saveDocument', data, requestId: 99, baseVersion: 1 });
+  await h.until(() => flushed);
+  await participant;
+  assert.deepEqual(h.data(), data);
+  assert.equal(h.messages.some(m => m.requestId === 99), false);
+  h.finishNativeSave(true);
+  await h.until(() => h.messages.some(m => m.requestId === 99));
+  assert.equal(writes, 1);
+  assert.equal(h.messages.find(m => m.requestId === 99).type, 'saved');
+  assert.equal(h.document.version, 2);
+});
 
 test('provider merges a stale-base independent edit and delivers immediate undo and redo', async () => {
   const base = { nodes: [card('a')], edges: [], metadata: 'keep' };

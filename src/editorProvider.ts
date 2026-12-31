@@ -35,13 +35,33 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
     let expectedContent: string | undefined;
     let saveQueue = Promise.resolve();
     let internalDocumentSave = false;
-    let nativeSave: { done: Promise<boolean>; resolve: (success: boolean) => void; requests: number[]; timer: ReturnType<typeof setTimeout> } | undefined;
+    type SaveRequest = { type: 'updateCanvas' | 'saveDocument'; requestId: number; data: CanvasData; baseVersion: number };
+    let nativeSave: { done: Promise<boolean>; resolve: (success: boolean) => void; requests: SaveRequest[]; timer: ReturnType<typeof setTimeout> } | undefined;
     let renderSequence = 0;
     let flushSequence = 0;
     const flushWaiters = new Map<number, () => void>();
     const referencedPaths = new Set<string>();
     const referencedBasenames = new Set<string>();
     const watchRoots = new Set<string>();
+
+    const remember = (version: number, data: CanvasData): void => {
+      snapshots.set(version, data);
+      while (snapshots.size > 100) snapshots.delete(snapshots.keys().next().value!);
+    };
+
+    // Moving, resizing or raising existing cards does not change their
+    // previews. Avoid blocking the next save on Markdown, media or vault I/O.
+    const geometryOnly = (base: CanvasData, data: CanvasData): boolean => {
+      const { nodes: before = [], ...oldGraph } = base;
+      const { nodes: after = [], ...newGraph } = data;
+      if (before.length !== after.length || !sync.equal(oldGraph, newGraph)) return false;
+      const byId = new Map(before.map(node => [node.id, node]));
+      return after.every(node => {
+        const previous = byId.get(node.id);
+        const { x, y, width, height } = node;
+        return previous && sync.equal({ ...previous, x, y, width, height }, node);
+      });
+    };
 
     const updateWebview = async (type = 'render', requestId?: number, reason?: string): Promise<void> => {
       const sequence = ++renderSequence;
@@ -63,8 +83,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
           if (typeof node.file === 'string') referencedBasenames.add(path.basename(node.file));
         }
       }
-      if (model.sourceData) snapshots.set(version, model.sourceData);
-      while (snapshots.size > 100) snapshots.delete(snapshots.keys().next().value!);
+      if (model.sourceData) remember(version, model.sourceData);
       await webviewPanel.webview.postMessage({ type, model, version, requestId, reason });
     };
 
@@ -74,7 +93,13 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
       nativeSave = undefined;
       clearTimeout(state.timer);
       state.resolve(success);
-      await Promise.all(state.requests.map(requestId => updateWebview(success ? 'saved' : 'saveRejected', requestId, reason)));
+      if (success && document.isDirty && state.requests.length) {
+        // An older native write finished after the participant's deadline.
+        // Persist the still-dirty canvas before acknowledging its explicit Save.
+        for (const request of state.requests) enqueueSave(request);
+        return;
+      }
+      await Promise.all(state.requests.map(request => updateWebview(success ? 'saved' : 'saveRejected', request.requestId, reason)));
     };
 
     const beginNativeSave = () => {
@@ -88,7 +113,12 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
       return nativeSave;
     };
 
-    const saveCanvas = async (message: any): Promise<void> => {
+    const enqueueSave = (message: SaveRequest): void => {
+      saveQueue = saveQueue.then(() => saveCanvas(message)).catch(error =>
+        updateWebview('saveRejected', message.requestId, error instanceof Error ? error.message : String(error)));
+    };
+
+    const saveCanvas = async (message: SaveRequest): Promise<void> => {
       if (disposed) return;
       if (vscode.workspace.getConfiguration('obsidianCanvas', document.uri).get('readOnly', false)) { await updateWebview('saveRejected', message.requestId, 'Canvas is read-only'); return; }
       const base = snapshots.get(message.baseVersion);
@@ -118,7 +148,10 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
         if (nativeSave) {
           // A native Save is already waiting for this canvas flush. Starting
           // another document.save() here would recursively wait for itself.
-          nativeSave.requests.push(message.requestId);
+          nativeSave.requests.push(message);
+          // The webview waits for this very save before replying to a flush.
+          // Its complete snapshot is already applied, so release the participant.
+          flushWaiters.forEach(resolve => resolve());
           return; // Acknowledge from onDidSave, after the existing write finishes.
         }
         // This request already contains the flushed canvas snapshot. Its own
@@ -133,8 +166,9 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
             const pending = beginNativeSave();
             try {
               const saved = await document.save();
-              if (!saved && document.isDirty && !(await pending.done)) {
-                throw new Error('Document save failed');
+              if (!saved && document.isDirty) {
+                const completed = await pending.done;
+                if (!completed || document.isDirty) throw new Error('Document save failed');
               }
               if (nativeSave === pending) await finishNativeSave(true);
             } catch (error) {
@@ -144,7 +178,14 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
           }
         } finally { internalDocumentSave = false; }
       }
-      await updateWebview('saved', message.requestId);
+      // Only acknowledge the exact submitted snapshot without a fresh model.
+      // A concurrent edit or a save participant may have changed the document.
+      if (geometryOnly(base, message.data) && sync.equal(message.data, JSON.parse(document.getText().trim() || '{}'))) {
+        remember(document.version, message.data);
+        await webviewPanel.webview.postMessage({ type: 'saved', requestId: message.requestId, version: document.version, geometryOnly: true });
+      } else {
+        await updateWebview('saved', message.requestId);
+      }
     };
 
     // Configure webview resource roots
@@ -184,6 +225,12 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
         if (message.type === 'history') {
           await nativeSave?.done;
           saveQueue = saveQueue.then(async () => {
+            if (disposed) return;
+            // VS Code's undo/redo commands target the currently focused editor.
+            if (webviewPanel.active === false) {
+              await updateWebview('historyApplied', message.requestId, 'Focus this canvas to undo or redo.');
+              return;
+            }
             if (!vscode.workspace.getConfiguration('obsidianCanvas', document.uri).get('readOnly', false)) {
               await vscode.commands.executeCommand(message.direction === 'redo' ? 'redo' : 'undo');
             }
@@ -203,7 +250,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
           return;
         }
         if (message.type === 'updateCanvas' || message.type === 'saveDocument') {
-          saveQueue = saveQueue.then(() => saveCanvas(message)).catch(error => updateWebview('saveRejected', message.requestId, error instanceof Error ? error.message : String(error)));
+          enqueueSave(message);
           return;
         }
         if (message.type === 'clipboardCopy') {
@@ -219,10 +266,23 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
       },
     );
 
-    // Re-render on document changes (but not our own saves)
+    const affectsPreview = (uri: vscode.Uri): boolean => {
+      if (uri.toString() === document.uri.toString()) return false;
+      if (referencedPaths.has(uri.fsPath) || referencedBasenames.has(path.basename(uri.fsPath))) return true;
+      return [...watchRoots].some(root => {
+        const relative = path.relative(root, uri.fsPath);
+        return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
+      });
+    };
+
     const changeSub = vscode.workspace.onDidChangeTextDocument((e) => {
-      if (e.document.uri.toString() !== document.uri.toString()) { void updateWebview(); return; }
-      if (expectedContent !== undefined && document.getText() === expectedContent) return;
+      if (e.document.uri.toString() !== document.uri.toString()) {
+        if (affectsPreview(e.document.uri)) void updateWebview();
+        return;
+      }
+      // Saving also fires a dirty-state-only event, with no content changes.
+      if (e.contentChanges?.length === 0) return;
+      if (expectedContent !== undefined && document.getText().replace(/\r\n/g, '\n') === expectedContent) return;
       void updateWebview();
     });
 
@@ -246,13 +306,7 @@ export class ObsidianCanvasEditorProvider implements vscode.CustomTextEditorProv
 
     const createWatchers = () => vscode.workspace.createFileSystemWatcher ? [...new Map([baseDirUri, ...workspaceRoots, vscode.Uri.file(referenceRoot(document))].map(root => [root.fsPath, root])).values()].map((root) => {
       const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**/*'));
-      const refresh = (uri: vscode.Uri): void => {
-        const inQueryRoot = [...watchRoots].some(root => {
-          const relative = path.relative(root, uri.fsPath);
-          return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
-        });
-        if (uri.toString() !== document.uri.toString() && (inQueryRoot || referencedPaths.has(uri.fsPath) || referencedBasenames.has(path.basename(uri.fsPath)))) void updateWebview();
-      };
+      const refresh = (uri: vscode.Uri): void => { if (affectsPreview(uri)) void updateWebview(); };
       watcher.onDidChange(refresh); watcher.onDidCreate(refresh); watcher.onDidDelete(refresh);
       return watcher;
     }) : [];

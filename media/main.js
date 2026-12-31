@@ -103,10 +103,12 @@
   var importedNodeSources = new Map();
   var documentVersion = null;
   var inFlight = null;
+  var checkpoints = [];
+  var deferredRender = null;
   var requestSequence = 0;
   var syncConflict = false;
   var pendingRefresh = false;
-  var flushRequestId = null;
+  var flushRequests = new Set();
   var publicFlushWaiters = [];
   var saveDocumentPending = false;
   var svgDefs = null;
@@ -148,7 +150,8 @@
   function cleanCanvas() {
     if (!canvasData) return null;
     var clean = assignOwn({}, canvasData);
-    clean.nodes = canvasData.nodes.map(function(n) { return stripEnrichment(n, 'nodes'); });
+    var originals = new Map(((sourceData && sourceData.nodes) || []).map(function(n) { return [n.id, n]; }));
+    clean.nodes = canvasData.nodes.map(function(n) { return stripEnrichment(n, 'nodes', originals); });
     clean.edges = canvasData.edges.map(function(n) { return stripEnrichment(n, 'edges'); });
     return clean;
   }
@@ -160,20 +163,60 @@
     if (pendingRefresh && mode === 'idle') refreshMergedCanvas();
   }
 
+  function gestureActive() {
+    return mode === 'dragging' || mode === 'resizing' || mode === 'connecting';
+  }
+
+  function persistenceData() {
+    var data = cleanCanvas();
+    // The renderer needs arrays even on an empty file. Don't put these
+    // defaults into document history just because Save or Undo was pressed.
+    if (data && sourceData) {
+      if (!sourceData.nodes && !data.nodes.length) delete data.nodes;
+      if (!sourceData.edges && !data.edges.length) delete data.edges;
+    }
+    return data;
+  }
+
+  // Keep each completed gesture as one workspace edit, even when the host is
+  // still building previews for a previous edit. Typing remains debounced.
+  function commitEdit() {
+    if (!canvasData || readOnly()) return;
+    if (syncConflict) { scheduleSave(); return; }
+    if (inFlight) {
+      var data = persistenceData();
+      var previous = checkpoints.length ? checkpoints[checkpoints.length - 1] : inFlight.data;
+      if (!window.CanvasSync.equal(previous, data)) checkpoints.push(data);
+    }
+    flushSave();
+  }
+
+  function needsFlush() {
+    return saveDocumentPending || flushRequests.size || publicFlushWaiters.length || checkpoints.length;
+  }
+
+  function continueAfterAck() {
+    if (needsFlush()) { flushSave(); completeFlush(); }
+    else if (!gestureActive() && hasLocalDraft()) scheduleSave();
+  }
+
   function flushSave(saveDocument) {
     if (saveDocument === true) saveDocumentPending = true;
     if (saveTimeout) clearTimeout(saveTimeout);
     saveTimeout = null;
-    if (mode === 'dragging' || mode === 'resizing' || mode === 'connecting') return;
+    if (gestureActive()) return;
     if (pendingRefresh && mode === 'idle' && !syncConflict) refreshMergedCanvas();
     if (!canvasData || syncConflict || inFlight || readOnly()) return;
-    var clean = cleanCanvas();
-    if (JSON.stringify(clean) === JSON.stringify(sourceData) && !saveDocumentPending) return;
+    var current = persistenceData();
+    while (checkpoints.length && window.CanvasSync.equal(checkpoints[0], sourceData)) checkpoints.shift();
+    var clean = checkpoints.shift() || current;
+    var persist = saveDocumentPending && !checkpoints.length && window.CanvasSync.equal(clean, current);
+    if (!persist && window.CanvasSync.equal(clean, sourceData)) return;
     var requestId = ++requestSequence;
     // Legacy/test bridges have no revision protocol; production sends a version.
     if (documentVersion !== null) inFlight = { requestId: requestId, data: clean };
-    var type = saveDocumentPending ? 'saveDocument' : 'updateCanvas';
-    saveDocumentPending = false;
+    var type = persist ? 'saveDocument' : 'updateCanvas';
+    if (persist) saveDocumentPending = false;
     vscodeApi.postMessage({ type: type, data: clean, baseVersion: documentVersion, requestId: requestId });
   }
 
@@ -185,7 +228,7 @@
   }
   function requestHistory(direction) {
     historyQueue = historyQueue.then(async function() {
-      if (readOnly()) return false;
+      if (!canvasData || readOnly()) return false;
       if (!(await window.CanvasApp.flush())) return false;
       if (saveTimeout) clearTimeout(saveTimeout);
       saveTimeout = null;
@@ -194,7 +237,10 @@
       return new Promise(function(resolve) {
         var requestId = ++requestSequence;
         historyPending = { requestId:requestId, resolve:resolve, timer:setTimeout(function() {
-          statusEl.textContent = 'Undo/redo did not complete. Try again.'; finishHistory(false);
+          finishHistory(false);
+          if (canvasData && !syncConflict) refreshMergedCanvas();
+          statusEl.textContent = 'Undo/redo did not complete. Try again.';
+          completeFlush();
         }, 10000) };
         vscodeApi.postMessage({ type:'history', direction:direction, requestId:requestId });
       });
@@ -203,15 +249,19 @@
   }
 
   function completeFlush() {
-    if (!inFlight) { var waiters=publicFlushWaiters.splice(0); waiters.forEach(function(resolve) { resolve(!syncConflict); }); }
-    if (flushRequestId !== null && !inFlight) { vscodeApi.postMessage({ type: 'flushComplete', requestId: flushRequestId, conflict: syncConflict }); flushRequestId = null; }
+    if (inFlight || historyPending || (gestureActive() && !syncConflict)) return;
+    var ok = !!canvasData && !syncConflict;
+    publicFlushWaiters.splice(0).forEach(function(resolve) { resolve(ok); });
+    flushRequests.forEach(function(id) { vscodeApi.postMessage({ type: 'flushComplete', requestId: id, conflict: !ok }); });
+    flushRequests.clear();
   }
 
   var enrichmentKeys = new Set(['_filePath', '_fileUri', '_debugSearch', '_isImage', '_imageDataUri', '_imageMeta', '_fileError', '_isCanvas', '_canvasData', '_fileText', '_canvasError', '_fileHtml']);
-  function stripEnrichment(obj, collection) {
+  function stripEnrichment(obj, collection, originals) {
     if (window.CanvasContent && window.CanvasContent.enrichmentKeys) window.CanvasContent.enrichmentKeys.forEach(function(key) { enrichmentKeys.add(key); });
     if (collection === 'edges') return assignOwn({}, obj);
-    var original = importedNodeSources.get(obj.id) || (sourceData && (sourceData.nodes || []).find(function(n) { return n.id === obj.id; }));
+    var original = importedNodeSources.get(obj.id) || (originals ? originals.get(obj.id) :
+      sourceData && (sourceData.nodes || []).find(function(n) { return n.id === obj.id; }));
     var out = {};
     Object.keys(obj).forEach(function(k) {
       if (!enrichmentKeys.has(k)) Object.defineProperty(out, k, { value: obj[k], enumerable: true, writable: true, configurable: true });
@@ -221,10 +271,12 @@
   }
 
   var conflictNotice = null;
-  function showConflict(paths, saveRejected, preserveNotice) {
+  function showConflict(paths, saveRejected, preserveNotice, latestData) {
     if (!preserveNotice || !conflictNotice) conflictNotice = {paths:paths, saveRejected:saveRejected};
     paths = conflictNotice.paths; saveRejected = conflictNotice.saveRejected;
     syncConflict = true;
+    checkpoints = [];
+    saveDocumentPending = false;
     vscodeApi.setState(assignOwn({}, vscodeApi.getState() || {}, { recoveryDraft: cleanCanvas() }));
     statusEl.textContent = (saveRejected ? 'Unable to save canvas (' : 'Canvas changed elsewhere (') + paths.join(', ') + '). Your draft is preserved. ';
     var recover = document.createElement('button');
@@ -232,7 +284,17 @@
     recover.onclick = function() { vscodeApi.postMessage({ type: 'clipboardCopy', text: JSON.stringify(cleanCanvas(), null, 2) }); };
     var reload = document.createElement('button');
     reload.textContent = 'Load latest';
-    reload.onclick = function() { syncConflict = false; inFlight = null; stageEl.querySelectorAll('.node-text-editor, .group-label-editor, .edge-label-editor').forEach(function(el) { el.remove(); }); mode = 'idle'; vscodeApi.setState(assignOwn({}, vscodeApi.getState() || {}, { recoveryDraft: null })); renderCanvas({ data: sourceData, sourceData: sourceData }); };
+    reload.onclick = function() {
+      syncConflict = false;
+      inFlight = deferredRender = null;
+      pendingRefresh = false;
+      stageEl.querySelectorAll('.node-text-editor, .group-label-editor, .edge-label-editor').forEach(function(el) { el.remove(); });
+      mode = 'idle';
+      document.body.classList.remove('canvas-gesture');
+      vscodeApi.setState(assignOwn({}, vscodeApi.getState() || {}, { recoveryDraft: null }));
+      importedNodeSources.clear();
+      renderCanvas({ data: JSON.parse(JSON.stringify(latestData || sourceData)), sourceData: sourceData });
+    };
     statusEl.append(recover, reload);
   }
 
@@ -257,7 +319,7 @@
     var message = event.data;
     if (!message) return;
     if (message.type === 'settingsChanged') { setSettings(message.settings || {}); return; }
-    if (message.type === 'flushRequest') { flushRequestId = message.requestId; flushSave(); completeFlush(); return; }
+    if (message.type === 'flushRequest') { flushRequests.add(message.requestId); flushSave(); completeFlush(); return; }
     if (message.type === 'snappingChanged') {
       snappingEnabled = message.enabled;
       clearSnapGuides();
@@ -270,35 +332,68 @@
     }
     if (message.type !== 'render' && message.type !== 'saved' && message.type !== 'saveRejected' && message.type !== 'historyApplied') return;
     var historyAck = message.type === 'historyApplied' && historyPending && historyPending.requestId === message.requestId;
+    var saveAck = inFlight && message.requestId === inFlight.requestId && (message.type === 'saved' || message.type === 'saveRejected');
+    // Dirty-state events and preview watchers can echo our own workspace edit
+    // before its acknowledgement. Only the acknowledgement identifies the
+    // right base for edits made since the request was sent.
+    if (message.type === 'render' && inFlight && message.model && !message.model.error) {
+      if (!deferredRender || message.version >= deferredRender.version) deferredRender = message;
+      return;
+    }
+    if (saveAck && deferredRender) {
+      if (deferredRender.version > message.version || (message.geometryOnly && deferredRender.version === message.version)) {
+        message = assignOwn({}, message, { version: deferredRender.version, model: deferredRender.model });
+      }
+      deferredRender = null;
+    }
+    if (typeof message.version === 'number' && documentVersion !== null && message.version < documentVersion) {
+      if (saveAck) { inFlight = null; flushSave(); completeFlush(); }
+      if (historyAck) { finishHistory(!message.reason); completeFlush(); }
+      return;
+    }
+    if (message.type === 'saved' && message.geometryOnly && !message.model) {
+      if (!saveAck) return;
+      // The host verified the exact snapshot. Leave the live DOM (including
+      // web frames, active editors and any subsequent moves) untouched.
+      documentVersion = message.version;
+      sourceData = inFlight.data;
+      inFlight = null;
+      continueAfterAck();
+      return;
+    }
     if (!message.model || message.model.error) {
       if (saveTimeout) clearTimeout(saveTimeout);
       saveTimeout = null;
-      inFlight = null;
-      var recoveryDraft = cleanCanvas();
-      if (recoveryDraft && JSON.stringify(recoveryDraft) !== JSON.stringify(sourceData)) vscodeApi.setState(assignOwn({}, vscodeApi.getState() || {}, { recoveryDraft: recoveryDraft }));
+      inFlight = deferredRender = null;
+      checkpoints = [];
+      saveDocumentPending = pendingRefresh = false;
+      if (typeof message.version === 'number') documentVersion = message.version;
+      if (hasLocalDraft()) vscodeApi.setState(assignOwn({}, vscodeApi.getState() || {}, { recoveryDraft: cleanCanvas() }));
       canvasData = null;
       stageEl.querySelectorAll('.node-text-editor, .group-label-editor, .edge-label-editor').forEach(function(el) { el.remove(); });
       mode = 'idle';
+      document.body.classList.remove('canvas-gesture');
       renderCanvas(message.model);
       var stored = (vscodeApi.getState() || {}).recoveryDraft;
       if (stored) { var copy = document.createElement('button'); copy.textContent = 'Copy draft'; copy.onclick = function() { vscodeApi.postMessage({ type: 'clipboardCopy', text: JSON.stringify(stored, null, 2) }); }; statusEl.appendChild(copy); }
-      completeFlush();
       if (historyAck) finishHistory(false);
-      return;
-    }
-    if (typeof message.version === 'number' && documentVersion !== null && message.version < documentVersion) {
-      if (inFlight && message.requestId === inFlight.requestId) { inFlight = null; flushSave(); completeFlush(); }
-      if (historyAck) finishHistory(!message.reason);
+      completeFlush();
       return;
     }
     var incoming = message.model.sourceData || message.model.data;
     var hadCanvas = !!canvasData;
     var base = sourceData;
-    if (inFlight && message.requestId === inFlight.requestId) {
+    if (saveAck) {
       if (message.type === 'saved') base = inFlight.data;
       inFlight = null;
     }
-    var merged = canvasData && base ? window.CanvasSync.merge(base, cleanCanvas(), incoming) : { data: incoming, conflicts: [] };
+    var merged = canvasData && base ? window.CanvasSync.merge(base, persistenceData(), incoming) : { data: incoming, conflicts: [] };
+    if (checkpoints.length && !window.CanvasSync.equal(base, incoming)) {
+      // Apply disjoint external edits to queued steps too. An obsolete
+      // intermediate step must never overwrite a conflicting external edit.
+      checkpoints = checkpoints.map(function(step) { return window.CanvasSync.merge(base, step, incoming); })
+        .filter(function(step) { return !step.conflicts.length; }).map(function(step) { return step.data; });
+    }
     sourceData = JSON.parse(JSON.stringify(incoming));
     if (message.type === 'saved') (sourceData.nodes || []).forEach(function(n) { importedNodeSources.delete(n.id); });
     if (typeof message.version === 'number') documentVersion = message.version;
@@ -309,14 +404,14 @@
     }
     // Recovery and delete/edit conflicts can retain raw nodes absent from the host snapshot.
     // Keep their reserved-looking fields before adding preview enrichment.
-    var hostIds = new Set((sourceData.nodes || []).map(function(n) { return n.id; }));
+    var hostNodes = new Map((message.model.data.nodes || []).map(function(n) { return [n.id, n]; }));
     (merged.data.nodes || []).forEach(function(n) {
-      if (!hostIds.has(n.id)) importedNodeSources.set(n.id, JSON.parse(JSON.stringify(n)));
+      if (!hostNodes.has(n.id)) importedNodeSources.set(n.id, JSON.parse(JSON.stringify(n)));
     });
     if (window.CanvasContent && window.CanvasContent.enrichmentKeys) window.CanvasContent.enrichmentKeys.forEach(function(key) { enrichmentKeys.add(key); });
     // Carry enrichment onto merged raw fields, never onto the persistence snapshot.
     var enriched = assignOwn({}, merged.data, { nodes: (merged.data.nodes || []).map(function(n) {
-      var hostNode = (message.model.data.nodes || []).find(function(v) { return v.id === n.id; });
+      var hostNode = hostNodes.get(n.id);
       var result = assignOwn({}, n);
       if (hostNode) enrichmentKeys.forEach(function(key) { if (Object.prototype.hasOwnProperty.call(hostNode, key)) result[key] = hostNode[key]; });
       return result;
@@ -339,25 +434,22 @@
     }
     if (syncConflict || merged.conflicts.length || message.type === 'saveRejected') {
       canvasData = enriched;
-      showConflict(merged.conflicts.length ? merged.conflicts : [message.reason || 'save rejected'], message.type === 'saveRejected', syncConflict && !merged.conflicts.length && message.type !== 'saveRejected');
+      showConflict(merged.conflicts.length ? merged.conflicts : [message.reason || 'save rejected'], message.type === 'saveRejected', syncConflict && !merged.conflicts.length && message.type !== 'saveRejected', message.model.data);
       if (historyAck) finishHistory(false);
       completeFlush();
       return;
     }
-    if (mode === 'connecting') {
-      dragState = null; resizeState = null;
-      if (connectState && connectState.tempPath) connectState.tempPath.remove();
-      connectState = null; mode = 'idle'; clearSnapGuides();
-    }
-    if (mode === 'editing' || mode === 'dragging' || mode === 'resizing') {
-      // Preserve object identities held by gesture/editor closures.
-      canvasData.nodes.forEach(function(n) { var next = enriched.nodes.find(function(v) { return v.id === n.id; }); if (next) assignOwn(n, next); });
-      enriched.nodes = enriched.nodes.map(function(n) { return findNode(n.id) || n; });
+    // Rendering consults readOnly() when it creates resize handles, toolbars
+    // and embedded controls. Release the temporary history lock first.
+    if (historyAck) finishHistory(!message.reason);
+    if (mode === 'editing' || gestureActive()) {
+      // Editor references were updated above. Gestures track IDs, so they can
+      // use the merged nodes directly, including any removed properties.
       canvasData = enriched;
       pendingRefresh = true;
     } else renderCanvas({ data: enriched, sourceData: sourceData });
-    if (historyAck) finishHistory(!message.reason);
-    if (message.type === 'saved') { if (saveDocumentPending || flushRequestId !== null || publicFlushWaiters.length) { flushSave(); completeFlush(); } else scheduleSave(); }
+    if (historyAck && message.reason) statusEl.textContent = message.reason;
+    if (message.type === 'saved' || historyAck) continueAfterAck();
   });
 
   document.addEventListener('click', function(e) { if (e.target.closest('[data-action="tools"]')) return; if (readOnly() && e.target.closest('#node-toolbar,#multi-toolbar,#edge-toolbar,#color-picker,#multi-color-picker,#edge-color-picker,#connect-context-menu')) { e.preventDefault();e.stopImmediatePropagation(); } },true);
@@ -401,14 +493,17 @@
 
     // Check for connection port
     var portEl = target.closest('.connection-port');
+    var handleEl = target.closest('.resize-handle');
+    var nodeEl = target.closest('.node[data-node-id]');
+    // Finish a pending rename, layout or keyboard edit separately from the
+    // next gesture. The selection change made by this press belongs to it.
+    if (nodeEl && event.detail <= 1 && saveTimeout && documentVersion !== null && mode === 'idle') commitEdit();
     if (portEl) { startConnect(event, portEl); return; }
 
     // Check for resize handle
-    var handleEl = target.closest('.resize-handle');
     if (handleEl) { startResize(event, handleEl); return; }
 
     // Check for node (including groups)
-    var nodeEl = target.closest('.node[data-node-id]');
     if (nodeEl) {
       // For groups, only respond to clicks on border/label, not interior
       if (nodeEl.classList.contains('node-group')) {
@@ -459,7 +554,11 @@
   window.addEventListener('keyup', function(event) { if (event.code === 'Space') spaceHeld = false; });
   window.addEventListener('blur', function() {
     spaceHeld = false;
+    isPanning = false;
+    document.body.classList.remove('is-panning');
     if (mode === 'dragging') onDragEnd({ shiftKey: false });
+    if (mode === 'resizing') onResizeEnd();
+    if (mode === 'connecting') endConnection(false);
     clearSnapGuides();
   });
 
@@ -1155,11 +1254,22 @@
   }
 
   // -----------------------------------------------------------------------
-  // Clipboard via keydown — no VS Code keybindings, events reach webview
+  // VS Code forwards keydowns from the window even if preventDefault was
+  // called. Handle canvas commands once, before they bubble out of the frame.
   // -----------------------------------------------------------------------
 
   document.addEventListener('keydown', function(e) {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); flushSave(true); }
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || !canvasData) return;
+    var key = e.key.toLowerCase();
+    if (key === 's' && !e.shiftKey && !preferences.readOnly) {
+      e.preventDefault();
+      e.stopPropagation();
+      historyQueue.then(function() { flushSave(true); });
+    } else if ((key === 'z' || key === 'y') && !e.target.closest('input,textarea,select,[contenteditable="true"]')) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!preferences.readOnly) requestHistory(key === 'y' || e.shiftKey ? 'redo' : 'undo');
+    }
   }, true);
 
   document.addEventListener('keydown', function(e) {
@@ -1568,6 +1678,21 @@
   // Node dragging
   // -----------------------------------------------------------------------
 
+  function beginGesture(nextMode) {
+    mode = nextMode;
+    document.body.classList.add('canvas-gesture');
+  }
+
+  function finishGesture(changed) {
+    mode = 'idle';
+    document.body.classList.remove('canvas-gesture');
+    if (pendingRefresh && !syncConflict) refreshMergedCanvas();
+    if (changed) commitEdit();
+    else if (needsFlush()) flushSave();
+    else if (hasLocalDraft()) scheduleSave();
+    completeFlush();
+  }
+
   function startDrag(event, nodeEl) {
     var nodeId = nodeEl.dataset.nodeId;
     var node = findNode(nodeId);
@@ -1589,12 +1714,13 @@
       nodeId = selectedNodeIds.values().next().value;
     }
 
-    // Build drag state for all selected nodes + children of selected groups
+    // A duplicated selection already contains its copied descendants. A
+    // second spatial lookup here would also move the overlapping originals.
     var nodeStarts = new Map();
     var dragIds = new Set(selectedNodeIds);
     selectedNodeIds.forEach(function(id) {
       var n = findNode(id);
-      if (n && n.type === 'group') {
+      if (!duplicateModifier && n && n.type === 'group') {
         getNodesContainedIn(n).forEach(function(cid) { dragIds.add(cid); });
       }
     });
@@ -1603,7 +1729,7 @@
       if (n) nodeStarts.set(id, { x: n.x, y: n.y });
     });
 
-    mode = 'dragging';
+    beginGesture('dragging');
     dragState = {
       startMX: event.clientX,
       startMY: event.clientY,
@@ -1661,16 +1787,13 @@
     var wasMoved = dragState && dragState.moved;
     var clickedId = dragState ? dragState.clickedNodeId : null;
     var shiftToggle = dragState && dragState.shiftToggle;
-    mode = 'idle';
     dragState = null;
-    if (wasMoved) {
-      scheduleSave();
-    } else if (clickedId && shiftToggle) {
+    if (!wasMoved && clickedId && shiftToggle) {
       selectedNodeIds.delete(clickedId); var toggled=nodeElMap.get(clickedId);if(toggled)toggled.classList.remove('node-selected');updateSelectionUI();
-    } else if (clickedId && !event.shiftKey) {
+    } else if (!wasMoved && clickedId && !event.shiftKey) {
       selectNode(clickedId);
     }
-    if (pendingRefresh && !syncConflict) refreshMergedCanvas();
+    finishGesture(wasMoved);
   }
 
   function clearSnapGuides() {
@@ -1746,7 +1869,7 @@
     var resizeNodes = canvasData.nodes.filter(function(n) { return selectedNodeIds.has(n.id); });
     resizeNodes.forEach(function(n) { originals.set(n.id, {x:n.x,y:n.y,width:n.width,height:n.height}); });
     var resizeBounds = getBounds(resizeNodes);
-    mode = 'resizing';
+    beginGesture('resizing');
     resizeState = {
       nodeId: nodeId,
       handle: handle,
@@ -1806,9 +1929,8 @@
 
   function onResizeEnd(event) {
     clearSnapGuides();
-    mode = 'idle';
     resizeState = null;
-    scheduleSave();
+    finishGesture(true);
   }
 
   // -----------------------------------------------------------------------
@@ -1823,7 +1945,7 @@
     var nodeId = portEl.dataset.nodeId;
     var side = portEl.dataset.side;
     if (!nodeId || !side) return;
-    mode = 'connecting';
+    beginGesture('connecting');
 
     var tempGroup = svgEl('g');
     tempGroup.setAttribute('class', 'edge-group edge-temp-group');
@@ -1911,10 +2033,17 @@
     connectState.tempPath.setAttribute('d', d);
   }
 
+  function endConnection(changed) {
+    if (connectState) connectState.tempGroup.remove();
+    connectState = null;
+    finishGesture(changed);
+  }
+
   function onConnectEnd(event) {
-    if (connectState && (readOnly() || syncConflict)) { connectState.tempGroup.remove();connectState=null;mode='idle';return; }
-    if (!connectState) { mode = 'idle'; return; }
-    if (!findNode(connectState.fromNodeId)) { connectState.tempPath.remove(); connectState = null; mode = 'idle'; return; }
+    if (!connectState || readOnly() || syncConflict || !findNode(connectState.fromNodeId)) {
+      endConnection(false);
+      return;
+    }
 
     var snap = findSnapTarget(event, connectState.fromNodeId);
 
@@ -1930,10 +2059,7 @@
       };
       canvasData.edges.push(newEdge);
       renderSingleEdge(newEdge);
-      scheduleSave();
-      connectState.tempGroup.remove();
-      connectState = null;
-      mode = 'idle';
+      endConnection(true);
     } else {
       // Keep the temp line visible — show context menu
       var phantomPos = connectState.phantomPos || phantomCardPos(clientToCanvas(event.clientX,event.clientY),connectState.fromSide);
@@ -1941,7 +2067,7 @@
       var fromSide = connectState.fromSide;
       var tempGroup = connectState.tempGroup;
       connectState = null;
-      mode = 'idle';
+      finishGesture(false);
       showConnectContextMenu(event.clientX, event.clientY, phantomPos, fromNodeId, fromSide, tempGroup);
     }
   }
@@ -2747,10 +2873,7 @@
   // -----------------------------------------------------------------------
 
   function hasLocalDraft() {
-    if (!canvasData) return false;
-    var base = assignOwn({}, sourceData || {});
-    base.nodes = base.nodes || []; base.edges = base.edges || [];
-    return JSON.stringify(cleanCanvas()) !== JSON.stringify(base);
+    return !!canvasData && !window.CanvasSync.equal(persistenceData(), sourceData);
   }
   function setSettings(settings) {
     if (settings.readOnly === true && !readOnly() && hasLocalDraft()) showConflict(['read-only enabled with unsaved changes']);
@@ -2758,7 +2881,16 @@
     if (typeof settings.snapping === 'boolean') snappingEnabled = settings.snapping;
     document.body.classList.toggle('canvas-read-only', readOnly());
     document.body.classList.toggle('canvas-hide-labels', preferences.showLabels === false);
-    if (readOnly()) { stageEl.querySelectorAll('.node-text-editor,.group-label-editor,.edge-label-editor').forEach(function(el) { el.remove(); }); stageEl.querySelectorAll('.group-label').forEach(function(el) { el.style.visibility = ''; }); hideConnectContextMenu(); if(connectState){connectState.tempGroup.remove();connectState=null;} mode = 'idle'; dragState = resizeState = null; }
+    if (preferences.readOnly) {
+      stageEl.querySelectorAll('.node-text-editor,.group-label-editor,.edge-label-editor').forEach(function(el) { el.remove(); });
+      stageEl.querySelectorAll('.group-label').forEach(function(el) { el.style.visibility = ''; });
+      hideConnectContextMenu();
+      if (connectState) { connectState.tempGroup.remove(); connectState = null; }
+      mode = 'idle';
+      dragState = resizeState = null;
+      document.body.classList.remove('canvas-gesture');
+      completeFlush();
+    }
     applyTransform();
     window.dispatchEvent(new CustomEvent('canvas-settings-changed', { detail: preferences }));
   }

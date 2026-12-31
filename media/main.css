@@ -775,6 +775,8 @@ body.is-panning:active { cursor: grabbing; }
 #canvas-settings label,#canvas-export label {display:flex;align-items:center;gap:10px;margin:10px 0;}
 #canvas-settings label input:not([type=checkbox]),#canvas-settings label select {margin-left:auto;}
 dialog::backdrop {background:#0008;}
+/* An embedded web page must not consume mouseup during a canvas gesture. */
+.canvas-gesture iframe { pointer-events: none !important; }
 .canvas-read-only .resize-handle,.canvas-read-only .connection-port,.canvas-read-only #node-toolbar,.canvas-read-only #multi-toolbar,.canvas-read-only #edge-toolbar {display:none!important;}
 .canvas-hide-labels .group-label,.canvas-hide-labels .edge-label,.canvas-hide-labels .node-label {visibility:hidden;}
 .canvas-low-zoom .node-content-wrap > * {visibility:hidden;}
