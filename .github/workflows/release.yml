@@ -4,15 +4,22 @@ on:
   push:
     tags:
       - 'v*'
+      - 'marketplace/v*'
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   release:
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      digest: ${{ steps.package.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -30,16 +37,68 @@ jobs:
             playwright-report/
             test-results/
       - name: Package extension
-        run: npx --yes @vscode/vsce package --no-dependencies
+        id: package
+        run: |
+          file="vsob-${GITHUB_REF_NAME#v}.vsix"
+          npx --yes @vscode/vsce@4.1.1 package --no-dependencies --out "$file"
+          echo "digest=$(sha256sum "$file" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          file="vsob-${GITHUB_REF_NAME#v}.vsix"
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" ./*.vsix --clobber
+            gh release upload "$GITHUB_REF_NAME" "$file" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" ./*.vsix \
+            gh release create "$GITHUB_REF_NAME" "$file" \
               --verify-tag \
               --title "$GITHUB_REF_NAME" \
               --notes 'Obsidian Canvas for VS Code. Download the VSIX asset, then run Extensions: Install from VSIX in VS Code to install it.'
           fi
+
+  marketplace:
+    name: Publish to VS Marketplace
+    needs: release
+    # A marketplace/v* tag publishes an existing GitHub asset without rebuilding it.
+    if: >-
+      !cancelled() && github.repository == 'dladdr/vsob' &&
+      (needs.release.result == 'success' ||
+       (needs.release.result == 'skipped' && startsWith(github.ref, 'refs/tags/marketplace/v')))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Download and verify the released VSIX
+        id: asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_DIGEST: ${{ needs.release.outputs.digest }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#marketplace/}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected a vX.Y.Z release"; exit 1; }
+          version="${tag#v}"
+          file="vsob-$version.vsix"
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" |
+            jq -er --arg file "$file" 'select(.draft == false and .prerelease == false) |
+              .assets[] | select(.name == $file) | .digest | capture("^sha256:(?<hash>[0-9a-f]{64})$").hash')
+          if [[ "$GITHUB_REF_NAME" == "$tag" && "$digest" != "$BUILD_DIGEST" ]]; then
+            echo "Release asset differs from the tested build"
+            exit 1
+          fi
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$file"
+          echo "$digest  $file" | sha256sum -c -
+          unzip -p "$file" extension/package.json | jq -e --arg version "$version" \
+            '.publisher == "dladdr" and .name == "vsob" and .version == $version'
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+      - name: Publish with Marketplace Trusted Publishing
+        env:
+          VSIX: ${{ steps.asset.outputs.file }}
+          npm_config_ignore_scripts: 'true'
+        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "$VSIX" --skip-duplicate

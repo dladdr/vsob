@@ -160,7 +160,7 @@ npm run package
 
 The build bundles the PDF renderer, its worker/fonts, and the YAML parser for offline use. Browser failures retain screenshots and Playwright traces. To run the isolated packaged-runtime smoke check, extract a built VSIX and set `VSOB_PACKAGED_EXTENSION_PATH` to its `extension` directory when running `npm run test:extension`. Extension-host tests download a separate VS Code instance by default; set `VSCODE_EXECUTABLE_PATH` to use an existing executable. On Linux, run them under a display server, such as `xvfb-run -a npm run test:extension`.
 
-GitHub Actions runs the suite on pushes and pull requests. A `v*` tag matching the package version runs the full suite before publishing a GitHub release and its VSIX.
+GitHub Actions runs the suite on pushes and pull requests. Pushing a `vX.Y.Z` tag matching the package version runs the full suite, creates a GitHub release and publishes the same VSIX to the Visual Studio Marketplace using [Trusted Publishing](.github/RELEASING.md).
 
 Package: `vsob` · Publisher: `dladdr` · Extension ID: `dladdr.vsob`.
 
